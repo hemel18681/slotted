@@ -1,0 +1,22 @@
+{
+  "name": "slotted",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Online booking for appointment businesses: live availability, no double bookings, email reminders and a staff dashboard.",
+  "workspaces": [
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:api": "npm run start:dev -w apps/api",
+    "dev:web": "npm run dev -w apps/web",
+    "test": "npm test -w apps/api && npm test -w apps/web",
+    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web",
+    "build": "npm run build -w apps/api && npm run build -w apps/web",
+    "seed": "npm run seed -w apps/api",
+    "create-owner": "npm run create-owner -w apps/api --"
+  },
+  "engines": {
+    "node": ">=22.18"
+  }
+}

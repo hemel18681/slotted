@@ -1,0 +1,53 @@
+# Everything on one machine, free: Postgres, a fake mail inbox, the API and the web app.
+#   docker compose up --build
+#   docker compose exec api node dist/scripts/seed.js     (demo data)
+# Booking page http://localhost:3000, dashboard http://localhost:3000/dashboard,
+# every email the app sends: http://localhost:8025 (Mailpit).
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: slotted
+      POSTGRES_PASSWORD: slotted
+      POSTGRES_DB: slotted
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U slotted']
+      interval: 5s
+      retries: 10
+
+  mail:
+    image: axllent/mailpit:latest
+    ports: ['8025:8025']
+
+  api:
+    build: { context: ., dockerfile: apps/api/Dockerfile }
+    depends_on:
+      db: { condition: service_healthy }
+      mail: { condition: service_started }
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://slotted:slotted@db:5432/slotted
+      APP_URL: http://localhost:3000
+      ALLOWED_ORIGINS: http://localhost:3000
+      # Local only. Generate a real one for any shared deploy: openssl rand -base64 48
+      APP_SECRET: local-compose-secret-change-me-0123456789
+      JOB_SECRET: local-compose-job-secret-0123456789
+      COOKIE_SECURE: 'false'
+      TRUST_PROXY: '1'
+      RUN_SCHEDULER: 'true'
+      MAIL_TRANSPORT: smtp
+      SMTP_URL: smtp://mail:1025
+      MAIL_FROM: Slotted <bookings@slotted.local>
+    ports: ['3001:3001']
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args: { API_ORIGIN: 'http://api:3001', NEXT_PUBLIC_DEMO_HINT: 'true' }
+    depends_on: [api]
+    ports: ['3000:3000']
+
+volumes:
+  db:

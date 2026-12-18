@@ -1,0 +1,28 @@
+# Free hosts put idle apps to sleep, so the in-process reminder timer can't be trusted there.
+# This wakes the API every 10 minutes and asks it to send whatever is due.
+# Set two repository secrets: API_URL (https://your-api.onrender.com) and JOB_SECRET (same value as the API's),
+# then the repository variable REMINDERS_ENABLED=true. Until then the schedule is skipped and uses no Actions minutes.
+name: Send due reminders
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  run-due:
+    if: ${{ vars.REMINDERS_ENABLED == 'true' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the API
+        env:
+          API_URL: ${{ secrets.API_URL }}
+          JOB_SECRET: ${{ secrets.JOB_SECRET }}
+        run: |
+          if [ -z "$API_URL" ] || [ -z "$JOB_SECRET" ]; then echo "API_URL or JOB_SECRET not set; skipping."; exit 0; fi
+          # A sleeping free instance can take up to a minute to wake.
+          curl --fail --silent --show-error --retry 3 --retry-delay 20 --max-time 90 \
+            -X POST -H "Authorization: Bearer $JOB_SECRET" "$API_URL/api/jobs/run-due"
