@@ -45,6 +45,13 @@ export class AuthController {
     return { user };
   }
 
+  /** Who is signed in, or null: lets the dashboard send signed-out visitors to sign in without a 401 in the console. */
+  @Public()
+  @Get('session')
+  session(@Req() req: AppRequest) {
+    return { user: req.user ?? null };
+  }
+
   @Public()
   @Strict()
   @HttpCode(204)
@@ -57,9 +64,18 @@ export class AuthController {
   @Public()
   @Strict()
   @HttpCode(200)
+  @Post('check-link')
+  checkLink(@Body() body: unknown) {
+    const { token } = parse(z.object({ token: z.string().max(100) }), body);
+    return this.auth.checkPasswordToken(token);
+  }
+
+  @Public()
+  @Strict()
+  @HttpCode(200)
   @Post('set-password')
   async setPassword(@Body() body: unknown, @Res({ passthrough: true }) res: Response) {
-    const input = parse(z.object({ token: z.string().min(10).max(100), password: passwordSchema }), body);
+    const input = parse(z.object({ token: z.string().max(100), password: passwordSchema }), body);
     const { user, token } = await this.auth.setPassword(input.token, input.password);
     res.cookie(this.config.session.cookieName, token, this.sessions.cookieOptions());
     return { user };

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DateTime } from 'luxon';
 import { api } from '@/lib/api';
 import { agendaForDay, layoutDay, minuteOfDay, visibleWindow } from '@/lib/calendar';
@@ -9,11 +9,11 @@ import type { Booking, Member, Service, Summary } from '@/lib/types';
 import { BookingDrawer } from '@/components/booking-drawer';
 import { NewBooking } from '@/components/new-booking';
 import { useSession } from '@/components/session';
-import { EmptyState, ErrorNote, Loading, StatusBadge, useLoad } from '@/components/ui';
+import { EmptyState, ErrorNote, Loading, LoadError, StatusBadge, useLoad } from '@/components/ui';
 import { useNarrow } from '@/components/use-narrow';
 
 type View = 'week' | 'day';
-const HOUR_PX = 64;
+const HOUR_PX = 72;
 
 /**
  * The team's calendar. Week view puts days side by side; day view puts people
@@ -29,7 +29,10 @@ export default function CalendarPage() {
   const [openId, setOpenId] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [hideCancelled, setHideCancelled] = useState(true);
+  // The owner can pick one person in the legend to see only their bookings.
+  const [only, setOnly] = useState<string>();
   const phone = useNarrow();
+  const strip = useRef<HTMLDivElement>(null);
 
   const days = useMemo(() => {
     if (view === 'day' && !phone) return [anchor];
@@ -51,7 +54,12 @@ export default function CalendarPage() {
   const changed = useCallback(() => void reload(), [reload]);
 
   const members = (team.data?.[0] ?? []).filter((m) => m.active && m.bookable && (user.role === 'owner' || m.id === user.id));
-  const bookings = (data.data?.[0] ?? []).filter((b) => !hideCancelled || b.status !== 'cancelled');
+  const bookings = (data.data?.[0] ?? []).filter((b) => (!hideCancelled || b.status !== 'cancelled') && (!only || b.staffId === only));
+
+  // On a phone, bring the chosen day (today when the page opens) into view in the strip.
+  useEffect(() => {
+    strip.current?.querySelector<HTMLElement>('[aria-pressed="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+  }, [anchor, phone, data.data]);
   const summary = data.data?.[1];
 
   const win = visibleWindow(
@@ -64,7 +72,7 @@ export default function CalendarPage() {
   const columns =
     view === 'week'
       ? days.map((d) => ({ key: d, date: d, staffId: undefined as string | undefined, head: shortDay(d), color: undefined as string | undefined }))
-      : members.map((m) => ({ key: m.id, date: anchor, staffId: m.id, head: { weekday: m.name, day: '' }, color: m.color }));
+      : members.filter((m) => !only || m.id === only).map((m) => ({ key: m.id, date: anchor, staffId: m.id, head: { weekday: m.name, day: '' }, color: m.color }));
 
   const step = view === 'week' && !phone ? 7 : 1;
   const now = DateTime.now().setZone(zone);
@@ -106,7 +114,7 @@ export default function CalendarPage() {
             <b>{summary.noShow}</b>
             <span>No-shows</span>
           </div>
-          <div className="stat">
+          <div className="stat stat-wide" title="Confirmed and completed visits. Cancelled visits and no-shows aren't counted.">
             <b>{money(summary.bookedValueCents, settings.currency)}</b>
             <span>Booked value</span>
           </div>
@@ -145,22 +153,54 @@ export default function CalendarPage() {
             Show cancelled
           </label>
         </div>
-        <div className="legend">
-          {members.map((m) => (
-            <span key={m.id}>
-              <span className="dot" style={{ background: m.color }} />
-              {m.name}
-            </span>
-          ))}
-        </div>
+        {members.length > 1 ? (
+          <div className="legend" role="group" aria-label="Show one person">
+            {members.map((m) => (
+              <button
+                key={m.id}
+                aria-pressed={only === m.id}
+                className={only && only !== m.id ? 'dimmed' : undefined}
+                title={only === m.id ? 'Show everyone' : `Show only ${m.name}`}
+                onClick={() => setOnly(only === m.id ? undefined : m.id)}
+              >
+                <span className="dot" style={{ background: m.color }} />
+                {m.name}
+              </button>
+            ))}
+            {only && (
+              <button className="link-btn" onClick={() => setOnly(undefined)}>
+                Show everyone
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="legend">
+            {members.map((m) => (
+              <span key={m.id}>
+                <span className="dot" style={{ background: m.color }} />
+                {m.name}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
-      <ErrorNote error={data.error ?? team.error} />
+      {data.error && !data.data ? (
+        <LoadError
+          error={data.error}
+          onRetry={async () => {
+            await Promise.all([data.reload(), team.reload()]);
+          }}
+          title="We can't load bookings right now"
+        />
+      ) : (
+        <ErrorNote error={data.error ?? team.error} />
+      )}
       {!data.data && !data.error && <Loading label="Loading the calendar" />}
 
       {data.data && phone && (
         <>
-          <div className="week-strip" role="group" aria-label="Pick a day">
+          <div className="week-strip" role="group" aria-label="Pick a day" ref={strip}>
             {days.map((d) => {
               const { weekday, day: n } = shortDay(d);
               const count = bookings.filter((b) => b.status !== 'cancelled' && DateTime.fromISO(b.startsAt, { zone }).toISODate() === d).length;
@@ -244,7 +284,8 @@ export default function CalendarPage() {
                   {placed.map(({ item: b, top, height: h, lane, lanes }) => (
                     <button
                       key={b.id}
-                      className={`appt is-${b.status}`}
+                      className={`appt is-${b.status}${Date.parse(b.endsAt) - Date.parse(b.startsAt) <= 30 * 60000 ? ' appt-short' : ''}`}
+                      title={`${timeOf(b.startsAt, zone)} ${b.serviceName}: ${b.customerName} with ${b.staffName}`}
                       style={{
                         top: `${top}%`,
                         height: `${h}%`,
@@ -256,7 +297,9 @@ export default function CalendarPage() {
                       aria-label={`${timeOf(b.startsAt, zone)}, ${b.serviceName} for ${b.customerName} with ${b.staffName}, ${b.status}`}
                     >
                       <b>{b.customerName}</b>
-                      {timeOf(b.startsAt, zone)} {b.serviceName}
+                      <span className="appt-line">
+                        {timeOf(b.startsAt, zone)} {b.serviceName}
+                      </span>
                     </button>
                   ))}
                 </div>

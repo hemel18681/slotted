@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '@/lib/api';
-import { addDays, monthOf, openingsLine, partOfDay, shortDay, timeOf, today, zoneAbbr, differentZone } from '@/lib/format';
+import { addDays, daysBetween, monthOf, openingsLine, partOfDay, shortDay, timeOf, today, zoneAbbr, differentZone } from '@/lib/format';
 import type { Availability, Slot } from '@/lib/types';
 import { ErrorNote, Loading } from './ui';
 
@@ -20,6 +20,9 @@ export function SlotPicker({
   value,
   onChange,
   personName,
+  initialDay,
+  onDayChange,
+  moving,
 }: {
   serviceId: string;
   staffId: string;
@@ -29,13 +32,29 @@ export function SlotPicker({
   onChange: (slot: Slot | null) => void;
   /** Named in the openings line when one person is chosen. */
   personName?: string;
+  /** Opens on this day (for example after "that time was just taken"). */
+  initialDay?: string;
+  onDayChange?: (day: string) => void;
+  /** The manage token of a booking being moved, so its own time doesn't block the times next to it. */
+  moving?: string;
 }) {
   const first = today(zone);
   const last = addDays(first, maxAdvanceDays);
-  const [from, setFrom] = useState(first);
+  // Open the two-week window that holds the starting day.
+  const startWindow = initialDay && initialDay > first && initialDay <= last
+    ? addDays(first, Math.floor(daysBetween(first, initialDay) / WINDOW) * WINDOW)
+    : first;
+  const [from, setFrom] = useState(startWindow);
   const [data, setData] = useState<Availability>();
   const [error, setError] = useState<unknown>();
-  const [day, setDay] = useState<string>();
+  const [day, setDay] = useState<string | undefined>(initialDay);
+  const strip = useRef<HTMLDivElement>(null);
+  // Tell the page which day is open, so it can come back to it (after "that time was just taken").
+  const reportDay = useRef(onDayChange);
+  reportDay.current = onDayChange;
+  useEffect(() => {
+    if (day) reportDay.current?.(day);
+  }, [day]);
 
   useEffect(() => {
     let live = true;
@@ -44,6 +63,7 @@ export function SlotPicker({
     setError(undefined);
     const q = new URLSearchParams({ serviceId, from, to });
     if (staffId !== 'any') q.set('staffId', staffId);
+    if (moving) q.set('moving', moving);
     api<Availability>(`/public/availability?${q}`)
       .then((a) => {
         if (!live) return;
@@ -57,7 +77,14 @@ export function SlotPicker({
     return () => {
       live = false;
     };
-  }, [serviceId, staffId, from, last]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [serviceId, staffId, from, last, moving]);
+
+  // On a phone the strip scrolls sideways: bring the chosen day into view.
+  useEffect(() => {
+    const el = strip.current?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    el?.scrollIntoView?.({ block: 'nearest', inline: 'center' });
+  }, [day, data]);
 
   const slots = data?.days.find((d) => d.date === day)?.slots ?? [];
   const groups = useMemo(() => {
@@ -75,10 +102,10 @@ export function SlotPicker({
       <div className="spread">
         <span className="month">{monthOf(day ?? from)}</span>
         <div className="row">
-          <button className="btn btn-quiet btn-small" disabled={!canGoBack} onClick={() => setFrom(addDays(from, -WINDOW))}>
+          <button type="button" className="btn btn-quiet btn-small" disabled={!canGoBack} onClick={() => setFrom(addDays(from, -WINDOW))}>
             Earlier dates
           </button>
-          <button className="btn btn-quiet btn-small" disabled={!canGoOn} onClick={() => setFrom(addDays(from, WINDOW))}>
+          <button type="button" className="btn btn-quiet btn-small" disabled={!canGoOn} onClick={() => setFrom(addDays(from, WINDOW))}>
             Later dates
           </button>
         </div>
@@ -88,31 +115,36 @@ export function SlotPicker({
       {data && (
         <>
           {anyFree && day && <p className="openings">{openingsLine(slots.length, day, personName)}</p>}
-          <div className="days" role="group" aria-label="Pick a day">
+          <div className="days" role="group" aria-label="Pick a day" ref={strip}>
             {data.days.map((d) => {
               const { weekday, day: n } = shortDay(d.date);
               const free = d.slots.length;
+              // Say why a day has nothing: closed, not open for booking yet, or simply full.
+              const why = d.closed ? 'Closed' : d.date >= last ? 'Not open yet' : 'No times';
               return (
                 <button
+                  type="button"
                   key={d.date}
-                  className="day"
+                  className={`day${d.closed ? ' day-closed' : ''}`}
                   disabled={!free}
                   aria-pressed={d.date === day}
-                  aria-label={`${weekday} ${n}, ${free ? `${free} times free` : 'no times'}`}
+                  aria-label={`${weekday} ${n}, ${free ? `${free} times free` : d.closed ? `closed, ${d.closed}` : why.toLowerCase()}`}
+                  title={d.closed ?? undefined}
                   onClick={() => setDay(d.date)}
                 >
                   <span className="wd">{weekday}</span>
                   <span className="dn">{n}</span>
-                  <span className="n">{free ? `${free} free` : 'No times'}</span>
+                  <span className="n">{free ? `${free} free` : why}</span>
                 </button>
               );
             })}
           </div>
+          {!canGoOn && <p className="muted small">Booking opens {maxAdvanceDays} days ahead, so later dates aren&apos;t open yet.</p>}
           {!anyFree && (
             <div className="empty-day">
               <p>No free times in these two weeks.</p>
               {canGoOn && (
-                <button className="btn btn-quiet btn-small" onClick={() => setFrom(addDays(from, WINDOW))}>
+                <button type="button" className="btn btn-quiet btn-small" onClick={() => setFrom(addDays(from, WINDOW))}>
                   Look at the next two weeks
                 </button>
               )}
@@ -126,6 +158,7 @@ export function SlotPicker({
                   <div className="time-grid">
                     {list.map((s) => (
                       <button
+                        type="button"
                         key={s.start}
                         className="time"
                         aria-pressed={value?.start === s.start}

@@ -9,6 +9,11 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   poweredByHeader: false,
   reactStrictMode: true,
+  // The dev badge sat over the phone booking bar and Sign out; errors still show in the overlay.
+  devIndicators: false,
+  // Keep `next dev` from writing an AGENTS.md file into the project.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   async rewrites() {
     return [{ source: '/api/:path*', destination: `${apiOrigin}/api/:path*` }];
   },

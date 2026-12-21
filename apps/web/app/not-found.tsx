@@ -1,13 +1,20 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Brand } from '@/components/brand';
+import { businessBrand } from '@/lib/business-server';
 
-export const metadata: Metadata = { title: 'Page not found' };
+// Customers are the ones who meet a broken link, so the page carries the business's name
+// and points back to booking. The team signs in from /sign-in as usual.
+export async function generateMetadata(): Promise<Metadata> {
+  const { name } = await businessBrand();
+  return { title: { absolute: `Page not found | ${name}` } };
+}
 
-export default function NotFound() {
+export default async function NotFound() {
+  const { name } = await businessBrand();
   return (
     <main className="state-page">
-      <Brand />
+      <Brand name={name} />
       <div className="state-card">
         <span className="state-slot" aria-hidden="true" />
         <h1>This page isn&apos;t here</h1>
@@ -15,9 +22,6 @@ export default function NotFound() {
         <div className="row">
           <Link className="btn" href="/">
             Book a visit
-          </Link>
-          <Link className="btn btn-quiet" href="/sign-in">
-            Team sign in
           </Link>
         </div>
       </div>

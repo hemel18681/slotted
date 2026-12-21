@@ -20,7 +20,7 @@ export interface Availability {
   timezone: string;
   service: { id: string; name: string; durationMin: number; bufferBeforeMin: number; bufferAfterMin: number; priceCents: number | null };
   staff: { id: string; name: string; color: string }[];
-  days: DaySlots[];
+  days: (DaySlots & { closed?: string })[];
 }
 
 /** Buffers can reach this far outside a day, so bookings that far out are loaded too. */
@@ -92,6 +92,13 @@ export class AvailabilityService {
       staff: inputs,
       ignoreNoticeAndHorizon: req.ignoreNoticeAndHorizon,
     });
-    return { timezone: business.timezone, service, staff, days };
+    // Whole days the business is closed: no times, and the day says why.
+    const closed = await this.settings.closedDates(q, req.from);
+    const closedOn = (date: string) => closed.find((c) => c.startsOn <= date && c.endsOn >= date);
+    const marked = days.map((d) => {
+      const c = closedOn(d.date);
+      return c ? { ...d, slots: [], closed: c.reason ?? 'Closed' } : d;
+    });
+    return { timezone: business.timezone, service, staff, days: marked };
   }
 }

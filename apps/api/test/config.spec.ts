@@ -7,7 +7,8 @@ describe('config', () => {
     expect(c.session.secure).toBe(false);
     expect(c.allowedOrigins).toEqual(['http://localhost:3000']);
     expect(c.mail.transport).toBe('log');
-    expect(c.demoInbox).toBe(false);
+    expect(c.demoInbox).toBe(true); // shows emails on the page when developing
+    expect(loadConfig({ NODE_ENV: 'production', DATABASE_URL: 'postgres://x@db/x', APP_SECRET: 'x'.repeat(40) }).demoInbox).toBe(false);
   });
 
   it('needs a database and a real secret in production', () => {

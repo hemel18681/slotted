@@ -192,4 +192,40 @@ export const migrations: { id: string; sql: string }[] = [
       create index outbox_booking_idx on outbox_emails (booking_id);
     `,
   },
+  {
+    id: '002_staff_notices',
+    sql: `
+      -- Team emails can go to a named person (the one a booking moved away from), and a
+      -- moved booking tells its team member too.
+      alter table notifications add column staff_id uuid references staff(id) on delete set null;
+      alter table notifications drop constraint notifications_kind_check;
+      alter table notifications add constraint notifications_kind_check check (kind in
+        ('confirmation', 'reminder', 'cancelled', 'rescheduled', 'staff_new', 'staff_cancelled', 'staff_moved', 'staff_moved_away'));
+    `,
+  },
+  {
+    id: '003_opening_hours_closed_dates',
+    sql: `
+      -- The business's own opening hours: shown on the booking page and copied to new team members.
+      create table business_hours (
+        weekday int not null check (weekday between 1 and 7),
+        start_min int not null check (start_min between 0 and 1440),
+        end_min int not null check (end_min between 0 and 1440 and end_min > start_min)
+      );
+      insert into business_hours (weekday, start_min, end_min)
+      values (1, 540, 1020), (2, 540, 1020), (3, 540, 1020), (4, 540, 1020), (5, 540, 1020);
+
+      -- Whole days nobody can be booked (public holidays, a refit). Local dates in the business's zone.
+      create table closed_dates (
+        id uuid primary key default gen_random_uuid(),
+        starts_on date not null,
+        ends_on date not null check (ends_on >= starts_on),
+        reason text,
+        created_at timestamptz not null default now()
+      );
+
+      -- Phone and walk-in bookings made by the team may have no email.
+      alter table customers alter column email drop not null;
+    `,
+  },
 ];

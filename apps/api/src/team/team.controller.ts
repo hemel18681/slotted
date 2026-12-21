@@ -8,6 +8,8 @@ import { emailSchema, hexColor, instant, nameSchema, optionalText, parse, timeOf
 import { TeamService } from './team.service';
 
 const memberSchema = z.object({
+  /** On create: email the new person a sign-in link straight away (when they have an email). */
+  sendLink: z.boolean().optional(),
   name: nameSchema,
   email: emailSchema.nullable().default(null),
   role: z.enum(['owner', 'staff']).default('staff'),
@@ -23,7 +25,7 @@ const hoursSchema = z.object({
     .array(
       z
         .object({ weekday: z.number().int().min(1).max(7), start: timeOfDay, end: timeOfDay })
-        .refine((h) => h.end > h.start, 'End after the start')
+        .refine((h) => h.end > h.start, { message: 'End after the start', path: ['end'] })
         .transform((h) => ({ weekday: h.weekday, startMin: h.start, endMin: h.end })),
     )
     .max(28),
@@ -39,20 +41,26 @@ export class TeamController {
   ) {}
 
   @Get()
-  list() {
-    return this.team.list();
+  list(@CurrentUser() user: SessionUser) {
+    return this.team.listFor(user);
   }
 
   @OwnerOnly()
   @Post()
-  create(@Body() body: unknown) {
-    return this.team.create(parse(memberSchema, body));
+  async create(@Body() body: unknown) {
+    const raw = (body ?? {}) as Record<string, unknown>;
+    const { sendLink, ...input } = parse(memberSchema, body);
+    const member = await this.team.create({ ...input, colorGiven: typeof raw.color === 'string' });
+    let link: string | undefined;
+    if (sendLink !== false && member.email) link = (await this.auth.sendPasswordLink(member.id, 'invite')).link;
+    return { ...member, signInLink: this.auth.showLinks ? link : undefined };
   }
 
   @OwnerOnly()
   @Patch(':id')
   update(@Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @CurrentUser() user: SessionUser) {
-    return this.team.update(id, parse(memberSchema.partial().strict(), body), user);
+    const { sendLink: _ignored, ...patch } = parse(memberSchema.partial().strict(), body);
+    return this.team.update(id, patch, user);
   }
 
   @Put(':id/hours')
@@ -77,10 +85,12 @@ export class TeamController {
 
   /** Emails a link to choose a password: how a new team member gets their sign-in. */
   @OwnerOnly()
-  @HttpCode(204)
+  @HttpCode(200)
   @Post(':id/sign-in-link')
   async sendLink(@Param('id', ParseUUIDPipe) id: string) {
-    await this.team.get(id);
-    await this.auth.sendPasswordLink(id, 'invite');
+    const member = await this.team.get(id);
+    const { link } = await this.auth.sendPasswordLink(id, member.canSignIn ? 'reset' : 'invite');
+    // Without real email (MAIL_TRANSPORT=log or none) the owner gets the link to pass on.
+    return { sent: true, link: this.auth.showLinks ? link : undefined };
   }
 }

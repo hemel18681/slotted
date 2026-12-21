@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { maskEmail } from '../src/bookings/bookings.service';
 import { signManageToken, verifyManageToken } from '../src/common/crypto';
 import { buildIcs, escapeText, fold } from '../src/mail/ics';
-import { formatWhen, reminderEmail } from '../src/mail/templates';
+import { formatPrice, formatWhen, reminderEmail } from '../src/mail/templates';
 
 const SECRET = 'test-secret-test-secret-test-secret-123';
 
@@ -90,5 +90,20 @@ describe('emails', () => {
 
   it('mask the customer email on the manage page', () => {
     expect(maskEmail('jordan@example.com')).toBe('j***@example.com');
+  });
+});
+
+describe('fixes from the manual test', () => {
+  it('puts the calendar alarm on its own lines', () => {
+    const ics = buildIcs({ uid: 'a@slotted', sequence: 0, start: new Date('2026-03-02T14:00:00Z'), end: new Date('2026-03-02T15:00:00Z'), stamp: new Date('2026-03-01T10:00:00Z'), summary: 'Haircut', description: 'x' });
+    const lines = ics.split('\r\n');
+    for (const l of ['BEGIN:VALARM', 'ACTION:DISPLAY', 'END:VALARM']) expect(lines).toContain(l);
+    expect(lines.some((l) => l.startsWith('TRIGGER:'))).toBe(true);
+  });
+
+  it('writes whole prices without .00', () => {
+    expect(formatPrice(5500, 'USD')).toBe('$55');
+    expect(formatPrice(5550, 'USD')).toBe('$55.50');
+    expect(formatPrice(null, 'USD')).toBeNull();
   });
 });

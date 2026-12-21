@@ -22,12 +22,17 @@ const staffBooking = z.object({
   serviceId: uuid,
   staffId: z.union([uuid, z.literal('any')]).default('any'),
   start: instant,
-  customer: z.object({ name: nameSchema, email: emailSchema, phone: phoneSchema }),
+  // Email is optional here: a phone or walk-in customer may not give one. Then no customer emails go out.
+  customer: z.object({
+    name: nameSchema,
+    email: emailSchema.nullable().optional().or(z.literal('').transform(() => null)),
+    phone: phoneSchema,
+  }),
   note: optionalText(500),
 });
 
 const patchBooking = z.union([
-  z.object({ status: z.literal('cancelled'), reason: optionalText(300) }).strict(),
+  z.object({ status: z.literal('cancelled'), reason: optionalText(300), emailCustomer: z.boolean().default(true) }).strict(),
   z.object({ status: z.enum(['completed', 'no_show', 'confirmed']) }).strict(),
 ]);
 
@@ -62,7 +67,9 @@ export class BookingsController {
   @Patch('bookings/:id')
   async update(@Param('id', ParseUUIDPipe) id: string, @Body() body: unknown, @CurrentUser() user: SessionUser) {
     const patch = parse(patchBooking, body);
-    if (patch.status === 'cancelled') await this.bookings.cancel(id, 'reason' in patch ? patch.reason : null, { kind: 'staff', user });
+    if (patch.status === 'cancelled') {
+      await this.bookings.cancel(id, 'reason' in patch ? patch.reason : null, { kind: 'staff', user }, 'emailCustomer' in patch ? patch.emailCustomer : true);
+    }
     else await this.bookings.setOutcome(id, patch.status, user);
     return this.bookings.detail(id, user);
   }

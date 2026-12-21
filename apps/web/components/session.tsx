@@ -4,7 +4,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import { api, ApiError } from '@/lib/api';
 import type { Settings, User } from '@/lib/types';
-import { PageLoader } from './ui';
+import { Brand } from './brand';
+import { LoadError, PageLoader } from './ui';
 
 interface Session {
   user: User;
@@ -20,32 +21,42 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [user, setUser] = useState<User>();
   const [settings, setSettings] = useState<Settings>();
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<unknown>();
+
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    Promise.all([api<{ user: User }>('/auth/me'), api<Settings>('/admin/settings')])
-      .then(([me, s]) => {
-        setUser(me.user);
+    let live = true;
+    const toSignIn = () => router.replace(`/sign-in?next=${encodeURIComponent(pathname)}`);
+    // Ask who is signed in first (never a 401), and only load settings for someone who is.
+    api<{ user: User | null }>('/auth/session')
+      .then(async ({ user: me }) => {
+        if (!live) return;
+        if (!me) return toSignIn();
+        const s = await api<Settings>('/admin/settings');
+        if (!live) return;
+        setUser(me);
         setSettings(s);
+        setFailed(undefined);
       })
       .catch((e) => {
-        if (e instanceof ApiError && e.status === 401) router.replace(`/sign-in?next=${encodeURIComponent(pathname)}`);
-        else setFailed(e instanceof Error ? e.message : 'Could not load your calendar.');
+        if (!live) return;
+        if (e instanceof ApiError && e.status === 401) toSignIn();
+        else setFailed(e);
       });
-    // Only on first load.
+    return () => {
+      live = false;
+    };
+    // Only on first load and on Try again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [attempt]);
 
   if (failed) {
     return (
-      <div style={{ padding: 40 }}>
-        <div className="notice notice-bad" role="alert">
-          {failed}{' '}
-          <button className="link-btn" onClick={() => window.location.reload()}>
-            Try again
-          </button>
-        </div>
-      </div>
+      <main className="state-page">
+        <Brand />
+        <LoadError error={failed} onRetry={() => setAttempt((n) => n + 1)} title="We can't open your calendar right now" />
+      </main>
     );
   }
   if (!user || !settings) {

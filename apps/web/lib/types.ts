@@ -54,7 +54,7 @@ export interface Slot {
 export interface Availability {
   timezone: string;
   staff: { id: string; name: string; color: string }[];
-  days: { date: string; slots: Slot[] }[];
+  days: { date: string; slots: Slot[]; closed?: string }[];
 }
 
 export interface CustomerBooking {
@@ -63,7 +63,7 @@ export interface CustomerBooking {
   endsAt: string;
   service: { id: string; name: string; priceCents: number | null };
   staff: { id: string; name: string };
-  customer: { name: string; email: string };
+  customer: { name: string; email: string | null };
   note: string | null;
   canChange: boolean;
   cancelCutoffMin: number;
@@ -83,7 +83,7 @@ export interface Booking {
   staffName: string;
   staffColor: string;
   customerName: string;
-  customerEmail: string;
+  customerEmail: string | null;
   customerPhone: string | null;
   note: string | null;
   cancelReason: string | null;

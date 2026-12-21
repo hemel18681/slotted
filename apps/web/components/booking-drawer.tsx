@@ -3,11 +3,11 @@
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { duration, money, timeOf, timeRange, whenLabel } from '@/lib/format';
-import type { BookingDetail, BookingStatus, Slot } from '@/lib/types';
+import type { BookingDetail, BookingStatus, Member, Slot } from '@/lib/types';
 import { DateTime } from 'luxon';
 import { SlotPicker } from './slot-picker';
 import { useSession } from './session';
-import { ErrorNote, Field, Loading, StatusBadge, useAction, useLoad } from './ui';
+import { ErrorNote, Field, Loading, PhoneLink, StatusBadge, useAction, useLoad } from './ui';
 
 const EVENT_LABEL: Record<string, string> = {
   created: 'Booked',
@@ -25,18 +25,23 @@ const EMAIL_LABEL: Record<string, string> = {
   cancelled: 'Cancellation to customer',
   staff_new: 'New booking to team member',
   staff_cancelled: 'Cancellation to team member',
+  staff_moved: 'New time to team member',
+  staff_moved_away: 'Moved-away note to the previous team member',
 };
 
 /** One booking: who, when, what happened to it, which emails went out, and what you can do next. */
 export function BookingDrawer({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
-  const { settings } = useSession();
+  const { settings, user } = useSession();
   const zone = settings.timezone;
   const loaded = useLoad(() => api<BookingDetail>(`/admin/bookings/${id}`), [id]);
   const action = useAction();
   const [mode, setMode] = useState<'view' | 'move' | 'cancel'>('view');
   const [slot, setSlot] = useState<Slot | null>(null);
   const [reason, setReason] = useState('');
+  const [emailCustomer, setEmailCustomer] = useState(true);
+  const [moveStaff, setMoveStaff] = useState<string>();
   const [copied, setCopied] = useState(false);
+  const team = useLoad(() => (mode === 'move' && user.role === 'owner' ? api<Member[]>('/admin/team') : Promise.resolve(undefined)), [mode]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
@@ -44,7 +49,7 @@ export function BookingDrawer({ id, onClose, onChanged }: { id: string; onClose:
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  async function update(body: { status: BookingStatus; reason?: string | null }) {
+  async function update(body: { status: BookingStatus; reason?: string | null; emailCustomer?: boolean }) {
     const ok = await action.run(async () => loaded.setData(await api<BookingDetail>(`/admin/bookings/${id}`, { method: 'PATCH', body })));
     if (ok) {
       setMode('view');
@@ -56,12 +61,13 @@ export function BookingDrawer({ id, onClose, onChanged }: { id: string; onClose:
     if (!slot || !loaded.data) return;
     const ok = await action.run(async () =>
       loaded.setData(
-        await api<BookingDetail>(`/admin/bookings/${id}/reschedule`, { body: { start: slot.start, staffId: loaded.data!.booking.staffId } }),
+        await api<BookingDetail>(`/admin/bookings/${id}/reschedule`, { body: { start: slot.start, staffId: moveStaff ?? loaded.data!.booking.staffId } }),
       ),
     );
     if (ok) {
       setMode('view');
       setSlot(null);
+      setMoveStaff(undefined);
       onChanged();
     }
   }
@@ -69,6 +75,11 @@ export function BookingDrawer({ id, onClose, onChanged }: { id: string; onClose:
   const d = loaded.data;
   const b = d?.booking;
   const past = b ? DateTime.fromISO(b.startsAt) < DateTime.now() : false;
+  // The manage token is the last part of the customer link; it lets the picker offer the times next to this booking.
+  const token = d ? decodeURIComponent(d.manageUrl.split('/').at(-1) ?? '') : undefined;
+  const movePeople = (team.data ?? []).filter((m) => m.active && m.bookable && b && (m.serviceIds ?? []).includes(b.serviceId));
+  const moveTo = moveStaff ?? b?.staffId;
+  const moveName = movePeople.find((m) => m.id === moveTo)?.name ?? b?.staffName;
 
   return (
     <>
@@ -112,14 +123,12 @@ export function BookingDrawer({ id, onClose, onChanged }: { id: string; onClose:
               <dt>Price</dt>
               <dd>{money(b.priceCents, settings.currency)}</dd>
               <dt>Email</dt>
-              <dd>
-                <a href={`mailto:${b.customerEmail}`}>{b.customerEmail}</a>
-              </dd>
+              <dd>{b.customerEmail ? <a href={`mailto:${b.customerEmail}`}>{b.customerEmail}</a> : <span className="muted">None given</span>}</dd>
               {b.customerPhone && (
                 <>
                   <dt>Phone</dt>
                   <dd>
-                    <a href={`tel:${b.customerPhone}`}>{b.customerPhone}</a>
+                    <PhoneLink phone={b.customerPhone} />
                   </dd>
                 </>
               )}
@@ -179,14 +188,35 @@ export function BookingDrawer({ id, onClose, onChanged }: { id: string; onClose:
 
             {mode === 'move' && (
               <section className="stack">
-                <h3>Pick a new time with {b.staffName}</h3>
+                <h3>Pick a new time with {moveName}</h3>
+                {movePeople.length > 1 && (
+                  <Field label="With">
+                    <select
+                      value={moveTo}
+                      onChange={(e) => {
+                        setMoveStaff(e.target.value);
+                        setSlot(null);
+                      }}
+                    >
+                      {movePeople.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.name}
+                          {m.id === b.staffId ? ' (as now)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                )}
                 <SlotPicker
+                  key={moveTo}
                   serviceId={b.serviceId}
-                  staffId={b.staffId}
+                  staffId={moveTo ?? b.staffId}
                   zone={zone}
                   maxAdvanceDays={settings.maxAdvanceDays}
                   value={slot}
                   onChange={setSlot}
+                  moving={token}
+                  initialDay={DateTime.fromISO(b.startsAt, { zone }).toISODate() ?? undefined}
                 />
                 <div className="row">
                   <button className="btn btn-small" disabled={!slot || action.busy} onClick={move}>
@@ -196,18 +226,31 @@ export function BookingDrawer({ id, onClose, onChanged }: { id: string; onClose:
                     Keep the time
                   </button>
                 </div>
-                <p className="muted small">The customer gets an email with the new time.</p>
+                <p className="muted small">
+                  {b.customerEmail ? 'The customer gets an email with the new time' : 'This customer has no email, so tell them yourself'}
+                  {moveTo !== b.staffId ? `, and ${moveName} and ${b.staffName} are both told.` : '.'}
+                </p>
               </section>
             )}
 
             {mode === 'cancel' && (
               <section className="stack">
-                <Field label="Reason (optional)" hint="The customer sees this in their cancellation email.">
+                <Field label="Reason (optional)" hint={emailCustomer && b.customerEmail ? 'The customer sees this in their cancellation email.' : 'Kept on the booking for the team.'}>
                   <textarea value={reason} onChange={(e) => setReason(e.target.value)} maxLength={300} />
                 </Field>
+                {b.customerEmail && (
+                  <label className="check small">
+                    <input type="checkbox" checked={emailCustomer} onChange={(e) => setEmailCustomer(e.target.checked)} />
+                    Email the customer about it (untick for a duplicate or a test booking)
+                  </label>
+                )}
                 <div className="row">
-                  <button className="btn btn-danger btn-small" disabled={action.busy} onClick={() => update({ status: 'cancelled', reason: reason || null })}>
-                    Cancel and email the customer
+                  <button
+                    className="btn btn-danger btn-small"
+                    disabled={action.busy}
+                    onClick={() => update({ status: 'cancelled', reason: reason || null, emailCustomer: emailCustomer && !!b.customerEmail })}
+                  >
+                    {emailCustomer && b.customerEmail ? 'Cancel and email the customer' : 'Cancel without emailing'}
                   </button>
                   <button className="btn btn-quiet btn-small" onClick={() => setMode('view')}>
                     Keep it

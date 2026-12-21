@@ -24,6 +24,7 @@ export const phoneSchema = z
   .max(30, 'Use at most 30 characters')
   .regex(/^[+()\d\s.-]*$/, 'Use digits, spaces and + ( ) - only')
   .optional()
+  .nullable()
   .transform((v) => (v ? v : undefined));
 export const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
 export const instant = z

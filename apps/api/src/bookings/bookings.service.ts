@@ -16,7 +16,7 @@ export interface NewBooking {
   serviceId: string;
   staffId?: string;
   start: Date;
-  customer: { name: string; email: string; phone?: string };
+  customer: { name: string; email?: string | null; phone?: string };
   note?: string | null;
 }
 
@@ -24,6 +24,8 @@ export interface NewBooking {
 export type Actor = { kind: 'customer' } | { kind: 'staff'; user: SessionUser };
 
 const actorLabel = (a: Actor) => (a.kind === 'customer' ? 'customer' : `staff:${a.user.id}`);
+/** The team member who made a change, so they aren't emailed about their own change. */
+const actorStaff = (a: Actor) => (a.kind === 'staff' ? a.user.id : null);
 
 /**
  * All booking writes take one transaction-scoped advisory lock, so two people
@@ -61,11 +63,14 @@ export class BookingsService {
         const business = await this.settings.get(tx);
         const staffId = await this.pickStaff(tx, input.serviceId, input.staffId, input.start, actor, business.timezone);
 
+        // Customers are matched by email; one without an email is a new record each time.
         const [customer] = await tx.query<{ id: string }>(
-          `insert into customers (name, email, phone) values ($1, $2, $3)
-           on conflict (lower(email)) do update set name = excluded.name, phone = coalesce(excluded.phone, customers.phone)
-           returning id`,
-          [input.customer.name, input.customer.email, input.customer.phone ?? null],
+          input.customer.email
+            ? `insert into customers (name, email, phone) values ($1, $2, $3)
+               on conflict (lower(email)) do update set name = excluded.name, phone = coalesce(excluded.phone, customers.phone)
+               returning id`
+            : `insert into customers (name, email, phone) values ($1, $2, $3) returning id`,
+          [input.customer.name, input.customer.email ?? null, input.customer.phone ?? null],
         );
         const [service] = await tx.query<{ name: string; duration_min: number; buffer_before_min: number; buffer_after_min: number; price_cents: number | null }>(
           'select name, duration_min, buffer_before_min, buffer_after_min, price_cents from services where id = $1',
@@ -81,7 +86,7 @@ export class BookingsService {
         );
         await this.event(tx, row.id, 'created', actor, { start: t.startsAt.toISOString(), staffId });
         await this.notifications.queue(tx, row.id, 'confirmation');
-        await this.notifications.queue(tx, row.id, 'staff_new');
+        await this.notifications.queueStaff(tx, row.id, 'staff_new', staffId, actorStaff(actor));
         await this.notifications.queueReminders(tx, row.id, t.startsAt, business.reminderOffsetsMin);
         return row.id;
       })
@@ -112,15 +117,21 @@ export class BookingsService {
         );
         await this.event(tx, id, 'rescheduled', actor, { from: new Date(b.starts_at).toISOString(), to: t.startsAt.toISOString(), staffId });
         await this.notifications.skipPending(tx, id, ['reminder']);
+        await this.notifications.skipPending(tx, id, ['staff_new', 'staff_moved']);
         await this.notifications.queue(tx, id, 'rescheduled');
-        if (staffId !== b.staff_id) await this.notifications.queue(tx, id, 'staff_new');
+        if (staffId !== b.staff_id) {
+          await this.notifications.queueStaff(tx, id, 'staff_new', staffId, actorStaff(actor));
+          await this.notifications.queueStaff(tx, id, 'staff_moved_away', b.staff_id, actorStaff(actor));
+        } else {
+          await this.notifications.queueStaff(tx, id, 'staff_moved', staffId, actorStaff(actor));
+        }
         await this.notifications.queueReminders(tx, id, t.startsAt, business.reminderOffsetsMin);
       })
       .catch(rethrowOverlap);
     await this.sendNow(id);
   }
 
-  async cancel(id: string, reason: string | null, actor: Actor) {
+  async cancel(id: string, reason: string | null, actor: Actor, notifyCustomer = true) {
     await this.db.transaction(async (tx) => {
       const b = await this.load(tx, id, actor);
       if (b.status === 'cancelled') return;
@@ -133,9 +144,9 @@ export class BookingsService {
         reason,
       ]);
       await this.event(tx, id, 'cancelled', actor, reason ? { reason } : {});
-      await this.notifications.skipPending(tx, id, ['reminder', 'confirmation', 'rescheduled', 'staff_new']);
-      await this.notifications.queue(tx, id, 'cancelled');
-      if (actor.kind === 'customer') await this.notifications.queue(tx, id, 'staff_cancelled');
+      await this.notifications.skipPending(tx, id, ['reminder', 'confirmation', 'rescheduled', 'staff_new', 'staff_moved']);
+      if (notifyCustomer) await this.notifications.queue(tx, id, 'cancelled');
+      await this.notifications.queueStaff(tx, id, 'staff_cancelled', b.staff_id, actorStaff(actor));
     });
     await this.sendNow(id);
   }
@@ -232,7 +243,7 @@ export class BookingsService {
               count(*) filter (where status = 'cancelled')::int as cancelled,
               count(*) filter (where status = 'completed')::int as completed,
               count(*) filter (where status = 'no_show')::int as no_show,
-              coalesce(sum(price_cents) filter (where status <> 'cancelled'), 0)::int as booked_value
+              coalesce(sum(price_cents) filter (where status in ('confirmed', 'completed')), 0)::int as booked_value
          from bookings where starts_at >= $1 and starts_at < $2 and ($3::uuid is null or staff_id = $3::uuid)`,
       [from, to, staffId],
     );
@@ -337,7 +348,8 @@ function rethrowOverlap(err: unknown): never {
 }
 
 /** j***@example.com: enough for the customer to recognise, not enough to harvest from a forwarded link. */
-export function maskEmail(email: string): string {
+export function maskEmail(email: string | null): string | null {
+  if (!email) return null;
   const [user, domain] = email.split('@');
   return `${user.slice(0, 1)}***@${domain}`;
 }

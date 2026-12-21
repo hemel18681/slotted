@@ -21,7 +21,7 @@ export interface BookingMailData {
     endsAt: Date;
     priceCents: number | null;
     customerName: string;
-    customerEmail: string;
+    customerEmail: string | null;
     customerPhone: string | null;
     customerNote: string | null;
     cancelReason: string | null;
@@ -43,7 +43,8 @@ export function formatWhen(d: Date, timezone: string): string {
 
 export function formatPrice(cents: number | null, currency: string): string | null {
   if (cents === null) return null;
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(cents / 100);
+  // Whole amounts without cents, as the booking page shows them: $140, $55.50.
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency, minimumFractionDigits: cents % 100 === 0 ? 0 : 2 }).format(cents / 100);
 }
 
 function firstName(full: string) {
@@ -155,11 +156,11 @@ export function cancelledEmail(d: BookingMailData): MailContent {
   };
 }
 
-export function staffNewEmail(d: BookingMailData): MailContent {
+export function staffNewEmail(d: BookingMailData, to: string = d.booking.staffName): MailContent {
   return {
     subject: `New booking: ${d.booking.customerName}, ${formatWhen(d.booking.startsAt, d.business.timezone)}`,
     ...render(d.business.name, {
-      greeting: `Hi ${firstName(d.booking.staffName)},`,
+      greeting: `Hi ${firstName(to)},`,
       lead: 'A new visit is on your calendar.',
       rows: [
         ['What', d.booking.serviceName],
@@ -175,17 +176,40 @@ export function staffNewEmail(d: BookingMailData): MailContent {
   };
 }
 
-export function staffCancelledEmail(d: BookingMailData): MailContent {
+export function staffCancelledEmail(d: BookingMailData, to: string = d.booking.staffName): MailContent {
   return {
     subject: `Cancelled: ${d.booking.customerName}, ${formatWhen(d.booking.startsAt, d.business.timezone)}`,
     ...render(d.business.name, {
-      greeting: `Hi ${firstName(d.booking.staffName)},`,
+      greeting: `Hi ${firstName(to)},`,
       lead: 'This visit was cancelled, and the time is free again.',
       rows: [
         ['What', d.booking.serviceName],
         ['When', formatWhen(d.booking.startsAt, d.business.timezone)],
         ['Customer', d.booking.customerName],
         ['Reason', d.booking.cancelReason],
+      ],
+      button: { label: 'Open the calendar', url: d.dashboardUrl },
+      footer: 'You get this because you are on the team at ' + d.business.name + '.',
+    }),
+  };
+}
+
+/** To the team member: the visit has a new time, or (away) it went to someone else. */
+export function staffMovedEmail(d: BookingMailData, to: string, away: boolean): MailContent {
+  const when = formatWhen(d.booking.startsAt, d.business.timezone);
+  const was = d.previousStartsAt ? formatWhen(d.previousStartsAt, d.business.timezone) : null;
+  return {
+    subject: away ? `Moved to ${d.booking.staffName}: ${d.booking.customerName}` : `Moved: ${d.booking.customerName}, now ${when}`,
+    ...render(d.business.name, {
+      greeting: `Hi ${firstName(to)},`,
+      lead: away
+        ? `This visit is now with ${d.booking.staffName}, so the time is free on your calendar.`
+        : 'This visit has a new time on your calendar.',
+      rows: [
+        ['What', d.booking.serviceName],
+        [away ? 'Was' : 'Now', away ? was : when],
+        [away ? 'Now' : 'Was', away ? `${when} with ${d.booking.staffName}` : was],
+        ['Customer', d.booking.customerName],
       ],
       button: { label: 'Open the calendar', url: d.dashboardUrl },
       footer: 'You get this because you are on the team at ' + d.business.name + '.',

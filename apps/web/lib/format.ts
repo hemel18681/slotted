@@ -77,6 +77,11 @@ export function addDays(date: string, n: number): string {
   return DateTime.fromISO(date, { zone: 'UTC' }).plus({ days: n }).toISODate()!;
 }
 
+/** Whole days from `a` to `b` (ISO dates). */
+export function daysBetween(a: string, b: string): number {
+  return Math.round(DateTime.fromISO(b, { zone: 'UTC' }).diff(DateTime.fromISO(a, { zone: 'UTC' }), 'days').days);
+}
+
 /** Monday of the week that holds `date`. */
 export function weekStart(date: string): string {
   return DateTime.fromISO(date, { zone: 'UTC' }).startOf('week').toISODate()!;

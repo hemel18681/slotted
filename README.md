@@ -102,7 +102,7 @@ npm run dev:web    # http://localhost:3000
 
 - Booking page: http://localhost:3000
 - Dashboard: http://localhost:3000/dashboard. Sign in as `owner@slotted.dev` (owner), `jun@slotted.dev` or `amara@slotted.dev` (team). Password for all: `slotted-demo-1`.
-- Emails are printed in the API's console. Set `DEMO_INBOX=true` in `.env` to see them on the confirmation page too.
+- Emails are printed in the API's console and, in development, shown on the confirmation page (the demo inbox). Without real email, the Team page also shows each sign-in link so you can copy it.
 
 For a real business instead of demo data: `npm run create-owner -- --business "Your Studio" --timezone Europe/London --name "Your Name" --email you@example.com`. It prints a link to choose a password.
 
@@ -128,7 +128,7 @@ Booking page on http://localhost:3000, and every email the app sends in Mailpit 
 | `MAIL_FROM` | `Slotted <bookings@slotted.local>` | Sender. |
 | `RUN_SCHEDULER` | `true` in development | Sends due emails every minute from inside the API. |
 | `JOB_SECRET` | empty | Turns on `POST /api/jobs/run-due` for an outside cron. |
-| `DEMO_INBOX` | `false` | Shows customers their emails on screen (demos only). |
+| `DEMO_INBOX` | on in development, off in production | Shows customers their emails on screen (demos only). |
 | `COOKIE_SECURE`, `TRUST_PROXY` | production on | Set for HTTPS behind a proxy. |
 | `API_ORIGIN` (web, build time) | `http://localhost:3001` | Where the web app forwards `/api`. |
 | `NEXT_PUBLIC_DEMO_HINT` (web) | `false` | Shows the demo sign-in under the form. |
@@ -138,13 +138,13 @@ See `.env.example` for the full list.
 ## Tests
 
 ```bash
-npm test                    # 56 API tests on PGlite + 9 web tests
+npm test                    # 68 API tests on PGlite + 26 web tests
 TEST_DATABASE_URL=postgres://user:pass@localhost:5432/db npm test -w apps/api   # the same API tests on real Postgres
 npm run typecheck
 npm run build
 ```
 
-API tests cover the availability engine (daylight saving both ways, buffers, notice, horizon, time off, other zones), booking and the race for one slot, anyone-free balancing, customer move and cancel with the cut-off, reminders with a moving clock, retries and give-up, staff permissions, cross-site request blocking, invites and password setup, settings validation, signed links and calendar files. Web tests cover time formatting and calendar layout. CI runs everything on PGlite and on Postgres 16, then builds both Docker images.
+API tests cover the availability engine (daylight saving both ways, buffers, notice, horizon, time off, other zones), booking and the race for one slot, anyone-free balancing, customer move and cancel with the cut-off, reminders with a moving clock, retries and give-up, staff permissions, cross-site request blocking, invites and password setup, link checks and sign-in lockout, settings validation, opening hours and closed dates, staff emails on moves, signed links and calendar files. Web tests cover time formatting, calendar layout and calendar links. CI runs everything on PGlite and on Postgres 16, then builds both Docker images.
 
 ## Deploy for free
 
@@ -187,9 +187,9 @@ Every screen works from 390px wide up. The layout switches at 860px (`PHONE_MAX_
 ### Not tested yet
 
 - Sending real email through an SMTP provider (tests use a recording transport; local runs print to the console).
-- A real browser click-through of every screen, on a computer or a phone. The pages build, load and were exercised through their API calls, and the phone rules are checked in the stylesheet, but no one has clicked or tapped through them in a browser.
+- A real phone, and a hand click-through in a regular browser. Every screen was tested in headless Chromium at 1440 px and 390 px on Dec 19, 2026, after the 42 fixes.
 - Building and running the Docker images and `docker compose`.
-- The deploys to Vercel, Render and Neon, and the GitHub Actions workflows.
+- The deploys to Vercel, Render and Neon, and the reminders workflow (off until the `REMINDERS_ENABLED` variable is set). The CI workflow runs on every push.
 
 ## License
 

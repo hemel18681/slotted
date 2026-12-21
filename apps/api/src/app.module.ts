@@ -24,7 +24,10 @@ export class AppModule {
       global: true,
       imports: [
         // Per-IP limits kept in memory: fine for one instance, which is what a small business runs.
-        ThrottlerModule.forRoot({ throttlers: [{ name: 'default', ttl: 60_000, limit: defaultRateLimit }] }),
+        ThrottlerModule.forRoot({
+          throttlers: [{ name: 'default', ttl: 60_000, limit: defaultRateLimit }],
+          errorMessage: 'Too many tries. Wait a minute and try again.',
+        }),
         DbModule,
         MailModule,
         AuthModule,

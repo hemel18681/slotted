@@ -79,14 +79,33 @@ export class TeamService {
     return found;
   }
 
-  async create(input: MemberInput): Promise<Member> {
+  /** Team members as a team member may see them: their own record whole, others by name and colour only. */
+  async listFor(user: SessionUser): Promise<Member[]> {
+    const all = await this.list();
+    if (user.role === 'owner') return all;
+    return all.map((m) => (m.id === user.id ? m : { ...m, email: null, canSignIn: false, hours: [], timeOff: [] }));
+  }
+
+  async create(input: MemberInput & { colorGiven?: boolean }): Promise<Member> {
     const id = await this.db.transaction(async (tx) => {
+      // A new person gets a colour nobody uses yet, so the calendar can tell people apart.
+      let color = input.color;
+      if (!input.colorGiven) {
+        const used = new Set((await tx.query<{ color: string }>('select lower(color) as color from staff where active')).map((r) => r.color));
+        color = TEAM_COLORS.find((c) => !used.has(c)) ?? input.color;
+      }
       const [row] = await tx
         .query<{ id: string }>(
           `insert into staff (name, email, role, color, bio, bookable, active) values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-          [input.name, input.email, input.role, input.color, input.bio, input.bookable, input.active],
+          [input.name, input.email, input.role, color, input.bio, input.bookable, input.active],
         )
         .catch(rethrowDuplicateEmail);
+      // Starting hours: the business's opening hours, so a new person is bookable straight away.
+      await tx.query(
+        `insert into working_hours (staff_id, weekday, start_min, end_min)
+         select $1, weekday, start_min, end_min from business_hours`,
+        [row.id],
+      );
       for (const serviceId of new Set(input.serviceIds)) {
         await tx.query('insert into staff_services (staff_id, service_id) values ($1, $2)', [row.id, serviceId]);
       }
@@ -174,6 +193,9 @@ export class TeamService {
     if (actor.role !== 'owner' && actor.id !== id) throw new ForbiddenException('You can change only your own hours and time off');
   }
 }
+
+/** The calendar colours, in the order new people get them. */
+export const TEAM_COLORS = ['#7a2e55', '#2f6f62', '#b5632d', '#3d5a99', '#8a6d1f', '#5b4b8a', '#a3322b', '#1f6f8b'];
 
 function rethrowDuplicateEmail(err: unknown): never {
   const e = err as { code?: string; message?: string };

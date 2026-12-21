@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 import { duration, money } from '@/lib/format';
 import type { Member, Service } from '@/lib/types';
 import { useSession } from '@/components/session';
-import { EmptyState, ErrorNote, Field, fieldError, Loading, useAction, useLoad } from '@/components/ui';
+import { EmptyState, ErrorNote, Field, fieldError, focusFirstInvalid, Loading, LoadError, OwnerOnly, useAction, useLoad } from '@/components/ui';
 
 type Draft = {
   name: string;
@@ -35,13 +35,20 @@ function toDraft(s: Service): Draft {
 
 /** What customers can book, how long it takes, the gap kept around it, and who does it. */
 export default function ServicesPage() {
-  const { settings } = useSession();
+  const { settings, user } = useSession();
   const loaded = useLoad(() => Promise.all([api<Service[]>('/admin/services'), api<Member[]>('/admin/team')]), []);
   const [editing, setEditing] = useState<string | 'new'>();
   const [draft, setDraft] = useState<Draft>(blank);
   const action = useAction();
 
-  if (loaded.error) return <ErrorNote error={loaded.error} />;
+  if (user.role !== 'owner') {
+    return (
+      <OwnerOnly title="Services">
+        The owner decides what customers can book, how long it takes and who does it. The services you do are listed when you add a booking.
+      </OwnerOnly>
+    );
+  }
+  if (loaded.error) return <LoadError error={loaded.error} onRetry={loaded.reload} title="We can't load your services right now" />;
   if (!loaded.data) return <Loading label="Loading your services" />;
   const [services, team] = loaded.data;
   const people = team.filter((m) => m.active && m.bookable);
@@ -64,7 +71,7 @@ export default function ServicesPage() {
     if (ok) {
       setEditing(undefined);
       await loaded.reload();
-    }
+    } else window.setTimeout(() => focusFirstInvalid(), 0);
   }
 
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft({ ...draft, [k]: e.target.value });
@@ -107,7 +114,48 @@ export default function ServicesPage() {
       )}
 
       {services.length > 0 && (
-      <div className="panel" style={{ padding: 0, overflowX: 'auto' }}>
+        // On a phone each service is a card, so the people and the Edit button are always in view.
+        <ul className="service-cards" aria-label="Services">
+          {services.map((s) => (
+            <li key={s.id} className={s.active ? '' : 'is-hidden'}>
+              <div className="spread" style={{ alignItems: 'start' }}>
+                <div style={{ minWidth: 0 }}>
+                  <strong>{s.name}</strong>
+                  {!s.active && <span className="badge" style={{ marginLeft: 8 }}>Hidden</span>}
+                  <div className="muted small">
+                    {duration(s.durationMin)}
+                    {s.bufferBeforeMin + s.bufferAfterMin > 0 ? ` plus ${duration(s.bufferBeforeMin + s.bufferAfterMin)} gap` : ''}, {money(s.priceCents, settings.currency)}
+                  </div>
+                </div>
+                <button
+                  className="btn btn-quiet btn-small"
+                  onClick={() => {
+                    setDraft(toDraft(s));
+                    setEditing(s.id);
+                  }}
+                >
+                  Edit
+                </button>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                {s.staffIds.map((id) => {
+                  const m = team.find((t) => t.id === id);
+                  return m ? (
+                    <span key={id} className="chip">
+                      <span className="dot" style={{ background: m.color }} />
+                      {m.name.split(' ')[0]}
+                    </span>
+                  ) : null;
+                })}
+                {s.staffIds.length === 0 && <span className="muted small">Nobody does this yet</span>}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {services.length > 0 && (
+      <div className="panel services-table" style={{ padding: 0, overflowX: 'auto' }}>
         <table className="table">
           <thead>
             <tr>
@@ -163,14 +211,14 @@ export default function ServicesPage() {
       {editing && (
         <>
           <div className="scrim" onClick={() => setEditing(undefined)} />
-          <form className="drawer" role="dialog" aria-modal="true" aria-label="Service" onSubmit={save}>
+          <form className="drawer" role="dialog" aria-modal="true" aria-label="Service" onSubmit={save} noValidate>
             <div className="drawer-head">
               <h2>{editing === 'new' ? 'New service' : 'Edit service'}</h2>
               <button type="button" className="btn btn-quiet btn-small" onClick={() => setEditing(undefined)}>
                 Close
               </button>
             </div>
-            <ErrorNote error={action.error} />
+            <ErrorNote error={action.error} known={['name', 'description', 'durationMin', 'priceCents', 'bufferBeforeMin', 'bufferAfterMin']} />
             <Field label="Name" error={fieldError(action.error, 'name')}>
               <input value={draft.name} onChange={set('name')} required />
             </Field>
@@ -184,10 +232,10 @@ export default function ServicesPage() {
               <Field label={`Price in ${settings.currency}`} hint="Leave empty for free." error={fieldError(action.error, 'priceCents')}>
                 <input inputMode="decimal" value={draft.price} onChange={set('price')} />
               </Field>
-              <Field label="Gap before, minutes" hint="Setup time nobody can book.">
+              <Field label="Gap before, minutes" hint="Setup time nobody can book." error={fieldError(action.error, 'bufferBeforeMin')}>
                 <input type="number" min={0} step={5} value={draft.bufferBeforeMin} onChange={set('bufferBeforeMin')} />
               </Field>
-              <Field label="Gap after, minutes" hint="Clean-up time nobody can book.">
+              <Field label="Gap after, minutes" hint="Clean-up time nobody can book." error={fieldError(action.error, 'bufferAfterMin')}>
                 <input type="number" min={0} step={5} value={draft.bufferAfterMin} onChange={set('bufferAfterMin')} />
               </Field>
             </div>

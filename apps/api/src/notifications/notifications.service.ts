@@ -13,10 +13,19 @@ import {
   reminderEmail,
   rescheduledEmail,
   staffCancelledEmail,
+  staffMovedEmail,
   staffNewEmail,
 } from '../mail/templates';
 
-export type NotificationKind = 'confirmation' | 'reminder' | 'cancelled' | 'rescheduled' | 'staff_new' | 'staff_cancelled';
+export type NotificationKind =
+  | 'confirmation'
+  | 'reminder'
+  | 'cancelled'
+  | 'rescheduled'
+  | 'staff_new'
+  | 'staff_cancelled'
+  | 'staff_moved'
+  | 'staff_moved_away';
 
 /** A reminder closer than this to the moment it would be queued isn't worth sending. */
 const MIN_REMINDER_LEAD_MS = 30 * 60_000;
@@ -37,6 +46,7 @@ interface Claimed {
   kind: NotificationKind;
   offset_min: number | null;
   attempts: number;
+  staff_id: string | null;
 }
 
 /**
@@ -56,8 +66,27 @@ export class NotificationsService {
     private readonly mail: MailService,
   ) {}
 
-  async queue(tx: Queryable, bookingId: string, kind: NotificationKind, dueAt: Date = this.clock.now(), offsetMin: number | null = null) {
-    await tx.query('insert into notifications (booking_id, kind, offset_min, due_at) values ($1, $2, $3, $4)', [bookingId, kind, offsetMin, dueAt]);
+  async queue(
+    tx: Queryable,
+    bookingId: string,
+    kind: NotificationKind,
+    dueAt: Date = this.clock.now(),
+    offsetMin: number | null = null,
+    staffId: string | null = null,
+  ) {
+    await tx.query('insert into notifications (booking_id, kind, offset_min, due_at, staff_id) values ($1, $2, $3, $4, $5)', [
+      bookingId,
+      kind,
+      offsetMin,
+      dueAt,
+      staffId,
+    ]);
+  }
+
+  /** A note to a team member, unless they made the change themselves. */
+  async queueStaff(tx: Queryable, bookingId: string, kind: NotificationKind, staffId: string, actorStaffId: string | null) {
+    if (actorStaffId && actorStaffId === staffId) return;
+    await this.queue(tx, bookingId, kind, this.clock.now(), null, staffId);
   }
 
   /** One reminder per offset, skipping any that would be due too soon to be useful. */
@@ -91,7 +120,7 @@ export class NotificationsService {
            order by due_at
            limit $3
            for update skip locked)
-        returning id, booking_id, kind, offset_min, attempts`,
+        returning id, booking_id, kind, offset_min, attempts, staff_id`,
       [now, new Date(now.getTime() - STALE_LOCK_MS), opts.limit ?? 50, opts.bookingId ?? null],
     );
     for (const n of claimed) {
@@ -129,7 +158,9 @@ export class NotificationsService {
     const now = this.clock.now();
 
     let content: MailContent;
-    let to = mail.booking.customerEmail;
+    let to = mail.booking.customerEmail ?? '';
+    const toCustomer = !n.kind.startsWith('staff_');
+    if (toCustomer && !to) return 'customer has no email';
     let ics: string | undefined;
     const event = (cancelled = false) =>
       buildIcs({
@@ -167,14 +198,28 @@ export class NotificationsService {
         break;
       case 'staff_new':
       case 'staff_cancelled':
-        if (!staffEmail) return 'staff member has no email';
-        if (n.kind === 'staff_new' && status === 'cancelled') return 'booking cancelled';
-        to = staffEmail;
-        content = n.kind === 'staff_new' ? staffNewEmail(mail) : staffCancelledEmail(mail);
+      case 'staff_moved':
+      case 'staff_moved_away': {
+        const recipient = n.staff_id ? await this.staffContact(n.staff_id) : { name: mail.booking.staffName, email: staffEmail };
+        if (!recipient?.email) return 'staff member has no email';
+        if (n.kind !== 'staff_cancelled' && status === 'cancelled') return 'booking cancelled';
+        to = recipient.email;
+        content =
+          n.kind === 'staff_new'
+            ? staffNewEmail(mail, recipient.name)
+            : n.kind === 'staff_cancelled'
+              ? staffCancelledEmail(mail, recipient.name)
+              : staffMovedEmail(mail, recipient.name, n.kind === 'staff_moved_away');
         break;
+      }
     }
     await this.mail.send({ to, ...content, ics, bookingId: n.booking_id });
     return 'sent';
+  }
+
+  private async staffContact(staffId: string): Promise<{ name: string; email: string | null } | null> {
+    const [row] = await this.db.query<{ name: string; email: string | null }>('select name, email from staff where id = $1', [staffId]);
+    return row ?? null;
   }
 
   async loadMailData(bookingId: string, q: Queryable = this.db) {
@@ -190,7 +235,7 @@ export class NotificationsService {
       staff_name: string;
       staff_email: string | null;
       customer_name: string;
-      customer_email: string;
+      customer_email: string | null;
       customer_phone: string | null;
       previous_starts_at: string | null;
       sequence: number;

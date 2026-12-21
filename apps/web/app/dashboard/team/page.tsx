@@ -2,13 +2,13 @@
 
 import { useEffect, useState } from 'react';
 import { DateTime } from 'luxon';
-import { api } from '@/lib/api';
+import { api, ApiError } from '@/lib/api';
 import { hhmm, whenLabel, WEEKDAYS } from '@/lib/format';
 import type { Member, Role, Service } from '@/lib/types';
 import { useSession } from '@/components/session';
-import { Avatar, ErrorNote, Field, fieldError, Loading, useAction, useLoad } from '@/components/ui';
+import { Avatar, ErrorNote, LoadError, Field, fieldError, focusFirstInvalid, Loading, useAction, useLoad } from '@/components/ui';
 
-const COLORS = ['#7a2e55', '#2f6f62', '#b5632d', '#3d5a99', '#8a6d1f', '#5b4b8a'];
+const COLORS = ['#7a2e55', '#2f6f62', '#b5632d', '#3d5a99', '#8a6d1f', '#5b4b8a', '#a3322b', '#1f6f8b'];
 
 /** The team, their working hours and their time off. Staff see only themselves. */
 export default function TeamPage() {
@@ -16,7 +16,7 @@ export default function TeamPage() {
   const loaded = useLoad(() => Promise.all([api<Member[]>('/admin/team'), api<Service[]>('/admin/services')]), []);
   const [selected, setSelected] = useState<string | 'new'>();
 
-  if (loaded.error) return <ErrorNote error={loaded.error} />;
+  if (loaded.error) return <LoadError error={loaded.error} onRetry={loaded.reload} title="We can't load your team right now" />;
   if (!loaded.data) return <Loading label="Loading your team" />;
   const [all, services] = loaded.data;
   const owner = user.role === 'owner';
@@ -36,7 +36,7 @@ export default function TeamPage() {
           </button>
         )}
       </header>
-      <div className="split">
+      <div className={owner ? 'split' : 'split split-single'}>
         {owner && (
           <div className="team-list" role="list">
             {team.map((m) => (
@@ -58,6 +58,7 @@ export default function TeamPage() {
             <Profile
               key="new"
               services={services}
+              taken={all.map((m) => m.color)}
               onSaved={async (id) => {
                 await loaded.reload();
                 setSelected(id);
@@ -78,12 +79,14 @@ export default function TeamPage() {
   );
 }
 
-function Profile({ member, services, onSaved }: { member?: Member; services: Service[]; onSaved: (id: string) => void }) {
+function Profile({ member, services, onSaved, taken = [] }: { member?: Member; services: Service[]; onSaved: (id: string) => void; taken?: string[] }) {
+  // A new person gets a colour nobody else has, so the calendar stays easy to read.
+  const freeColor = COLORS.find((c) => !taken.map((t) => t.toLowerCase()).includes(c)) ?? COLORS[taken.length % COLORS.length]!;
   const [form, setForm] = useState({
     name: member?.name ?? '',
     email: member?.email ?? '',
     role: (member?.role ?? 'staff') as Role,
-    color: member?.color ?? COLORS[1]!,
+    color: member?.color ?? freeColor,
     bio: member?.bio ?? '',
     bookable: member?.bookable ?? true,
     active: member?.active ?? true,
@@ -92,17 +95,35 @@ function Profile({ member, services, onSaved }: { member?: Member; services: Ser
   const action = useAction();
   const link = useAction();
   const [linkSent, setLinkSent] = useState(false);
+  // Without real email the API hands back the link, so the owner can pass it on.
+  const [shownLink, setShownLink] = useState<string>();
+  const [sendLink, setSendLink] = useState(true);
+  const [copied, setCopied] = useState(false);
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    const body = { ...form, email: form.email || null, bio: form.bio || null };
-    await action.run(async () => {
-      const saved = member
-        ? await api<Member>(`/admin/team/${member.id}`, { method: 'PATCH', body })
-        : await api<Member>('/admin/team', { body });
-      onSaved(saved.id);
+    const body = { ...form, email: form.email || null, bio: form.bio || null, ...(member ? {} : { sendLink: sendLink && !!form.email }) };
+    const ok = await action.run(async () => {
+      if (member) {
+        const saved = await api<Member>(`/admin/team/${member.id}`, { method: 'PATCH', body });
+        onSaved(saved.id);
+      } else {
+        const saved = await api<Member & { signInLink?: string }>('/admin/team', { body });
+        if (saved.signInLink) rememberLink(saved.id, saved.signInLink);
+        onSaved(saved.id);
+      }
     });
+    if (!ok) window.setTimeout(() => focusFirstInvalid(), 0);
   }
+
+  // The link from "Add" is shown again on the new person's page after the list reloads.
+  useEffect(() => {
+    if (member && pendingLinks.has(member.id)) {
+      setShownLink(pendingLinks.get(member.id));
+      setLinkSent(true);
+      pendingLinks.delete(member.id);
+    }
+  }, [member]);
 
   return (
     <form className="panel" onSubmit={save}>
@@ -114,14 +135,41 @@ function Profile({ member, services, onSaved }: { member?: Member; services: Ser
             className="btn btn-quiet btn-small"
             disabled={link.busy}
             onClick={async () => {
-              if (await link.run(() => api(`/admin/team/${member.id}/sign-in-link`, { method: 'POST' }))) setLinkSent(true);
+              setCopied(false);
+              await link.run(async () => {
+                const res = await api<{ sent: boolean; link?: string }>(`/admin/team/${member.id}/sign-in-link`, { method: 'POST' });
+                setLinkSent(true);
+                setShownLink(res.link);
+              });
             }}
           >
-            {linkSent ? 'Sign-in link sent' : member.canSignIn ? 'Send a password reset' : 'Email a sign-in link'}
+            {link.busy ? 'Sending…' : linkSent ? 'Send a new link' : member.canSignIn ? 'Send a password reset' : 'Email a sign-in link'}
           </button>
         )}
       </div>
-      <ErrorNote error={action.error ?? link.error} />
+      {linkSent && (
+        <div className="notice notice-good" role="status">
+          {member?.canSignIn ? 'Password reset link sent' : 'Sign-in link sent'} to {member?.email}. It works once
+          {member?.canSignIn ? ' and for 1 hour.' : ' and for 3 days.'}
+          {shownLink && (
+            <span className="link-box" style={{ marginTop: 8 }}>
+              <input readOnly value={shownLink} aria-label="Sign-in link" onFocus={(e) => e.currentTarget.select()} />
+              <button
+                type="button"
+                className="btn btn-quiet btn-small"
+                onClick={async () => {
+                  await navigator.clipboard?.writeText(shownLink);
+                  setCopied(true);
+                }}
+              >
+                {copied ? 'Copied' : 'Copy link'}
+              </button>
+            </span>
+          )}
+          {shownLink && <small style={{ display: 'block', marginTop: 6 }}>This app isn&apos;t sending real email, so copy the link and send it yourself.</small>}
+        </div>
+      )}
+      <ErrorNote error={action.error ?? link.error} known={['name', 'email', 'bio']} />
       <div className="grid-2">
         <Field label="Name" error={fieldError(action.error, 'name')}>
           <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required />
@@ -135,7 +183,7 @@ function Profile({ member, services, onSaved }: { member?: Member; services: Ser
             <option value="owner">Owner: sees and changes everything</option>
           </select>
         </Field>
-        <Field label="Short bio (optional)" hint="Shown when customers pick a person.">
+        <Field label="Short bio (optional)" hint="Shown when customers pick a person." error={fieldError(action.error, 'bio')}>
           <input value={form.bio} onChange={(e) => setForm({ ...form, bio: e.target.value })} maxLength={200} />
         </Field>
       </div>
@@ -178,6 +226,13 @@ function Profile({ member, services, onSaved }: { member?: Member; services: Ser
           Active
         </label>
       </div>
+      {!member && (
+        <label className="check">
+          <input type="checkbox" checked={sendLink && !!form.email} disabled={!form.email} onChange={(e) => setSendLink(e.target.checked)} />
+          Email them a sign-in link now{form.email ? '' : ' (add an email first)'}
+        </label>
+      )}
+      {!member && <p className="muted small">New people start with the business&apos;s opening hours. Change them below once added.</p>}
       <div>
         <button className="btn" disabled={action.busy}>
           {action.busy ? 'Saving…' : member ? 'Save changes' : 'Add team member'}
@@ -185,6 +240,11 @@ function Profile({ member, services, onSaved }: { member?: Member; services: Ser
       </div>
     </form>
   );
+}
+
+const pendingLinks = new Map<string, string>();
+function rememberLink(id: string, link: string) {
+  pendingLinks.set(id, link);
 }
 
 type Window = { start: string; end: string };
@@ -205,6 +265,17 @@ function Hours({ member, onSaved }: { member: Member; onSaved: () => void }) {
     setDays({ ...days, [d]: list });
   };
 
+  // The API names a bad window by its place in the list it was sent ("hours.3.end"); map that back to the day row.
+  const sentOrder = Object.entries(days).flatMap(([d, list]) => list.map(() => Number(d)));
+  const rowErrors: Record<number, string> = {};
+  if (action.error instanceof ApiError) {
+    for (const [k, v] of Object.entries(action.error.fields)) {
+      const m = /^hours\.(\d+)\./.exec(k);
+      const day = m ? sentOrder[Number(m[1])] : undefined;
+      if (day) rowErrors[day] = v === 'End after the start' ? 'The end time must be after the start time.' : v;
+    }
+  }
+
   async function save() {
     const hours = Object.entries(days).flatMap(([d, list]) => list.map((w) => ({ weekday: Number(d), start: w.start, end: w.end })));
     if (await action.run(() => api(`/admin/team/${member.id}/hours`, { method: 'PUT', body: { hours } }))) {
@@ -219,15 +290,20 @@ function Hours({ member, onSaved }: { member: Member; onSaved: () => void }) {
         <h2>Working hours</h2>
         <span className="muted small">Split a day into two windows for a lunch break.</span>
       </div>
-      <ErrorNote error={action.error} />
+      <ErrorNote error={action.error} known={Object.keys(rowErrors).length ? ['hours'] : []} />
       <div>
         {WEEKDAYS.map((name, i) => {
           const d = i + 1;
           const list = days[d] ?? [];
           return (
-            <div key={d} className="hours-row">
+            <div key={d} className={`hours-row${rowErrors[d] ? ' has-error' : ''}`}>
               <strong>{name}</strong>
               <div className="windows">
+                {rowErrors[d] && (
+                  <span className="err" role="alert">
+                    {rowErrors[d]}
+                  </span>
+                )}
                 {list.length === 0 && <span className="muted">Not working</span>}
                 {list.map((w, j) => (
                   <div key={j} className="window">
@@ -235,6 +311,7 @@ function Hours({ member, onSaved }: { member: Member; onSaved: () => void }) {
                       className="input"
                       type="time"
                       aria-label={`${name} start`}
+                      aria-invalid={rowErrors[d] ? true : undefined}
                       value={w.start}
                       onChange={(e) => change(d, list.map((x, k) => (k === j ? { ...x, start: e.target.value } : x)))}
                     />
@@ -243,6 +320,7 @@ function Hours({ member, onSaved }: { member: Member; onSaved: () => void }) {
                       className="input"
                       type="time"
                       aria-label={`${name} end`}
+                      aria-invalid={rowErrors[d] ? true : undefined}
                       value={w.end}
                       onChange={(e) => change(d, list.map((x, k) => (k === j ? { ...x, end: e.target.value } : x)))}
                     />
@@ -329,7 +407,7 @@ function TimeOff({ member, onSaved }: { member: Member; onSaved: () => void }) {
           ))}
         </ul>
       )}
-      <form className="grid-2" onSubmit={add} style={{ alignItems: 'end' }}>
+      <form className="grid-2" onSubmit={add}>
         <Field label="From" error={fieldError(action.error, 'startsAt')}>
           <input type="datetime-local" value={form.from} onChange={(e) => setForm({ ...form, from: e.target.value })} required />
         </Field>
@@ -339,7 +417,7 @@ function TimeOff({ member, onSaved }: { member: Member; onSaved: () => void }) {
         <Field label="Reason (optional)" hint="Only the team sees this.">
           <input value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} maxLength={120} />
         </Field>
-        <div>
+        <div className="span-2">
           <button className="btn" disabled={action.busy}>
             Add time off
           </button>

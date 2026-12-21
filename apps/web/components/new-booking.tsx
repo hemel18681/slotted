@@ -5,7 +5,7 @@ import { api, ApiError } from '@/lib/api';
 import type { BookingDetail, Member, Service, Slot } from '@/lib/types';
 import { SlotPicker } from './slot-picker';
 import { useSession } from './session';
-import { ErrorNote, Field, fieldError, useAction } from './ui';
+import { ErrorNote, Field, fieldError, focusFirstInvalid, useAction } from './ui';
 import { timeOf } from '@/lib/format';
 
 /** For bookings taken by phone or at the desk. The customer still gets the confirmation and reminders. */
@@ -21,11 +21,12 @@ export function NewBooking({
   onBooked: (id: string) => void;
 }) {
   const { user, settings } = useSession();
-  const active = services.filter((s) => s.active);
+  const mine = user.role !== 'owner';
+  // A team member can only book themselves, so they only see the services they do.
+  const active = services.filter((s) => s.active && (!mine || s.staffIds.includes(user.id)));
   const [serviceId, setServiceId] = useState(active[0]?.id ?? '');
   const service = active.find((s) => s.id === serviceId);
   const people = team.filter((m) => m.active && m.bookable && service?.staffIds.includes(m.id));
-  const mine = user.role !== 'owner';
   const [staffId, setStaffId] = useState<string>(mine ? user.id : 'any');
   const [slot, setSlot] = useState<Slot | null>(null);
   const [form, setForm] = useState({ name: '', email: '', phone: '', note: '' });
@@ -36,14 +37,14 @@ export function NewBooking({
   async function save(e: React.FormEvent) {
     e.preventDefault();
     if (!slot || !service) return;
-    await action.run(async () => {
+    const ok = await action.run(async () => {
       try {
         const res = await api<BookingDetail>('/admin/bookings', {
           body: {
             serviceId: service.id,
             staffId,
             start: slot.start,
-            customer: { name: form.name, email: form.email, phone: form.phone || null },
+            customer: { name: form.name, email: form.email.trim() || null, phone: form.phone || null },
             note: form.note || null,
           },
         });
@@ -53,19 +54,21 @@ export function NewBooking({
         throw err;
       }
     });
+    if (!ok) window.setTimeout(() => focusFirstInvalid(), 0);
   }
 
   return (
     <>
       <div className="scrim" onClick={onClose} />
-      <form className="drawer" role="dialog" aria-modal="true" aria-label="New booking" onSubmit={save}>
+      <form className="drawer" role="dialog" aria-modal="true" aria-label="New booking" onSubmit={save} noValidate>
         <div className="drawer-head">
           <h2>New booking</h2>
           <button type="button" className="btn btn-quiet btn-small" onClick={onClose}>
             Close
           </button>
         </div>
-        <ErrorNote error={action.error} />
+        <ErrorNote error={action.error} known={['customer', 'note']} />
+        {active.length === 0 && <p className="muted">You don&apos;t offer any services yet. Ask the owner to add you to one.</p>}
         <Field label="Service">
           <select
             value={serviceId}
@@ -100,7 +103,7 @@ export function NewBooking({
             </select>
           </Field>
         )}
-        {service && (mine ? service.staffIds.includes(user.id) : true) ? (
+        {service ? (
           <SlotPicker
             key={`${serviceId}-${staffId}`}
             serviceId={serviceId}
@@ -110,19 +113,21 @@ export function NewBooking({
             value={slot}
             onChange={setSlot}
           />
-        ) : (
-          <p className="muted">You don&apos;t offer this service. Pick another one.</p>
-        )}
+        ) : null}
         <Field label="Customer name" error={fieldError(action.error, 'customer.name')}>
           <input value={form.name} onChange={set('name')} required />
         </Field>
-        <Field label="Customer email" hint="Confirmation and reminders go here." error={fieldError(action.error, 'customer.email')}>
-          <input type="email" value={form.email} onChange={set('email')} required />
+        <Field
+          label="Customer email (optional)"
+          hint={form.email.trim() ? 'Confirmation and reminders go here.' : 'Leave empty for a walk-in or a caller without email. They get no confirmation or reminders.'}
+          error={fieldError(action.error, 'customer.email')}
+        >
+          <input type="email" value={form.email} onChange={set('email')} />
         </Field>
         <Field label="Phone (optional)" error={fieldError(action.error, 'customer.phone')}>
           <input type="tel" value={form.phone} onChange={set('phone')} />
         </Field>
-        <Field label="Note (optional)">
+        <Field label="Note (optional)" error={fieldError(action.error, 'note')}>
           <textarea value={form.note} onChange={set('note')} maxLength={500} />
         </Field>
         <div>

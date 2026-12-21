@@ -20,7 +20,14 @@ import { TeamService } from '../team/team.service';
 const Strict = () => Throttle({ default: { limit: strictRateLimit, ttl: 60_000 } });
 
 const availabilityQuery = z
-  .object({ serviceId: uuid, staffId: uuid.optional(), from: isoDate, to: isoDate })
+  .object({
+    serviceId: uuid,
+    staffId: uuid.optional(),
+    from: isoDate,
+    to: isoDate,
+    /** The manage link of a booking being moved: its own time doesn't block the times around it. */
+    moving: z.string().max(300).optional(),
+  })
   .refine((q) => q.to >= q.from, { message: 'End on or after the start', path: ['to'] })
   .refine((q) => daysInclusive(q.from, q.to) <= 42, { message: 'Ask for 42 days at most', path: ['to'] });
 
@@ -88,7 +95,9 @@ export class PublicController {
 
   @Get('availability')
   available(@Query() query: unknown) {
-    return this.availability.find(parse(availabilityQuery, query));
+    const { moving, ...q } = parse(availabilityQuery, query);
+    const excludeBookingId = moving ? (verifyManageToken(moving, this.config.appSecret) ?? undefined) : undefined;
+    return this.availability.find({ ...q, excludeBookingId });
   }
 
   @Strict()

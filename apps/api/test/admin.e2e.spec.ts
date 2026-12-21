@@ -131,11 +131,17 @@ describe('the dashboard API', () => {
 
   it('invites a new team member, who sets a password and signs in', async () => {
     const res = await owner.post('/admin/team', { name: 'Amara Osei', email: 'amara@linden.test', serviceIds: [t.serviceIds.haircut] }).expect(201);
-    await owner.post(`/admin/team/${res.body.id}/sign-in-link`, {}).expect(204);
-    const invite = t.mail.to('amara@linden.test')[0];
+    // Adding someone with an email sends their invite straight away.
+    expect(t.mail.to('amara@linden.test')).toHaveLength(1);
+    const firstToken = new URL(t.mail.to('amara@linden.test')[0].text.match(/http:\/\/localhost:3000\/set-password\?token=\S+/)![0]).searchParams.get('token')!;
+    // Sending again replaces the first link.
+    await owner.post(`/admin/team/${res.body.id}/sign-in-link`, {}).expect(200).expect((r) => expect(r.body.sent).toBe(true));
+    const invite = t.mail.to('amara@linden.test').at(-1)!;
     expect(invite.subject).toBe('Your sign-in for Linden Street Studio');
     const token = new URL(invite.text.match(/http:\/\/localhost:3000\/set-password\?token=\S+/)![0]).searchParams.get('token')!;
     const c = t.client();
+    expect((await c.post('/auth/check-link', { token: firstToken }).expect(200)).body).toEqual({ valid: false });
+    expect((await c.post('/auth/check-link', { token }).expect(200)).body).toMatchObject({ valid: true, kind: 'invite', name: 'Amara' });
     await c.post('/auth/set-password', { token, password: 'short' }).expect(400);
     await c.post('/auth/set-password', { token, password: 'a much longer password' }).expect(200);
     expect((await c.get('/auth/me').expect(200)).body.user).toMatchObject({ name: 'Amara Osei', role: 'staff' });

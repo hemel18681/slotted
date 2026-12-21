@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, HttpException, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import { AppConfig, CONFIG } from '../config';
 import { Clock, CLOCK } from '../common/clock';
 import { getDummyHash, hashPassword, randomToken, sha256, verifyPassword } from '../common/crypto';
@@ -9,10 +9,20 @@ import { passwordLinkEmail } from '../mail/templates';
 import { SessionsService } from './sessions.service';
 
 const HOUR = 60 * 60 * 1000;
+/** After this many wrong passwords for one email in the window, that email waits. */
+const MAX_FAILS = 5;
+const LOCK_MS = 15 * 60 * 1000;
 
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger('Auth');
+  /** Wrong-password counts per email. In memory: one API instance is the free-tier setup. */
+  private readonly fails = new Map<string, { count: number; first: number }>();
+
+  /** True when emails aren't really delivered, so the owner is shown sign-in links to pass on. */
+  get showLinks(): boolean {
+    return this.config.mail.transport !== 'smtp';
+  }
 
   constructor(
     @Inject(DB) private readonly db: Db,
@@ -23,13 +33,29 @@ export class AuthService {
   ) {}
 
   async signIn(email: string, password: string): Promise<{ user: SessionUser; token: string }> {
+    const key = email.toLowerCase();
+    const now = this.clock.now().getTime();
+    const f = this.fails.get(key);
+    if (f && now - f.first > LOCK_MS) this.fails.delete(key);
+    else if (f && f.count >= MAX_FAILS) {
+      const minutes = Math.max(1, Math.ceil((f.first + LOCK_MS - now) / 60_000));
+      throw new HttpException(
+        { statusCode: 429, error: 'locked', message: `Too many wrong passwords for this email. Try again in ${minutes} min, or reset your password.` },
+        429,
+      );
+    }
     const [row] = await this.db.query<{ id: string; email: string; name: string; role: Role; password_hash: string | null }>(
       'select id, email, name, role, password_hash from staff where lower(email) = lower($1) and active',
       [email],
     );
     // Always run one password check, so a missing account takes as long as a wrong password.
     const ok = await verifyPassword(password, row?.password_hash ?? (await getDummyHash()));
-    if (!row || !row.password_hash || !ok) throw new UnauthorizedException('Email or password is not right');
+    if (!row || !row.password_hash || !ok) {
+      const cur = this.fails.get(key);
+      this.fails.set(key, cur ? { ...cur, count: cur.count + 1 } : { count: 1, first: now });
+      throw new UnauthorizedException('Email or password is not right');
+    }
+    this.fails.delete(key);
     const token = await this.sessions.create(row.id);
     return { user: { id: row.id, email: row.email, name: row.name, role: row.role }, token };
   }
@@ -41,7 +67,7 @@ export class AuthService {
   }
 
   /** Invites start a 3-day link; resets last 1 hour. Older unused links stop working. */
-  async sendPasswordLink(staffId: string, kind: 'invite' | 'reset'): Promise<void> {
+  async sendPasswordLink(staffId: string, kind: 'invite' | 'reset'): Promise<{ link: string }> {
     const [staff] = await this.db.query<{ email: string | null; name: string }>('select email, name from staff where id = $1', [staffId]);
     if (!staff?.email) throw new BadRequestException('Add an email address for this person first');
     const [biz] = await this.db.query<{ name: string }>('select name from business where id = 1');
@@ -61,6 +87,18 @@ export class AuthService {
     } catch (err) {
       this.logger.error(`Password link to ${staff.email} not sent: ${err instanceof Error ? err.message : err}`);
     }
+    return { link };
+  }
+
+  /** Lets the page say straight away that a link is old, before anyone types a password. */
+  async checkPasswordToken(token: string): Promise<{ valid: boolean; kind?: 'invite' | 'reset'; name?: string }> {
+    const [row] = await this.db.query<{ name: string; long: boolean }>(
+      `select s.name, (t.expires_at - $2::timestamptz) > interval '2 hours' as long
+         from password_tokens t join staff s on s.id = t.staff_id
+        where t.token_hash = $1 and t.used_at is null and t.expires_at > $2 and s.active`,
+      [sha256(token), this.clock.now()],
+    );
+    return row ? { valid: true, kind: row.long ? 'invite' : 'reset', name: row.name.split(' ')[0] } : { valid: false };
   }
 
   /** Uses a link once, sets the password, signs out other devices and signs this one in. */

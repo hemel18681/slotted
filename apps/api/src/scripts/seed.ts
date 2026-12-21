@@ -113,8 +113,19 @@ async function main() {
       customerIds.push(row.id);
     }
 
-    // Amara's week off, two weeks from now, so the time-off screen has something to show.
+    // Opening hours for the whole studio: Mon to Fri 9 to 8 (Jun's late Thursday), Sat 9 to 3.
+    await tx.query('delete from business_hours');
+    for (const d of [1, 2, 3, 4, 5]) await tx.query('insert into business_hours (weekday, start_min, end_min) values ($1, 540, 1200)', [d]);
+    await tx.query('insert into business_hours (weekday, start_min, end_min) values (6, 540, 900)');
+
+    // Closed for the next Christmas Day and New Year's Day, so the closed-dates list has something in it.
     const today = DateTime.now().setZone(TIMEZONE).startOf('day');
+    const christmas = DateTime.fromObject({ year: today.month === 12 && today.day > 25 ? today.year + 1 : today.year, month: 12, day: 25 }, { zone: TIMEZONE });
+    const newYear = DateTime.fromObject({ year: today.month === 1 && today.day === 1 ? today.year : today.year + 1, month: 1, day: 1 }, { zone: TIMEZONE });
+    const closedDays = new Set([christmas.toISODate(), newYear.toISODate()]);
+    await tx.query("insert into closed_dates (starts_on, ends_on, reason) values ($1, $1, 'Christmas Day'), ($2, $2, 'New Year''s Day')", [christmas.toISODate(), newYear.toISODate()]);
+
+    // Amara's week off, two weeks from now, so the time-off screen has something to show.
     await tx.query('insert into time_off (staff_id, starts_at, ends_at, reason, created_by) values ($1, $2, $3, $4, $5)', [
       staffIds.amara,
       today.plus({ days: 14 }).toJSDate(),
@@ -127,6 +138,7 @@ async function main() {
     const now = DateTime.now();
     for (let offset = -14; offset <= 13; offset++) {
       const day = today.plus({ days: offset });
+      if (closedDays.has(day.toISODate())) continue;
       for (const p of people) {
         const worksToday = hours[p.key].some(([w]) => w === day.weekday);
         if (!worksToday || (p.key === 'amara' && offset >= 14)) continue;

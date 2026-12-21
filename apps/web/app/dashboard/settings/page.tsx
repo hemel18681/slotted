@@ -1,11 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { DateTime } from 'luxon';
 import { api } from '@/lib/api';
-import { duration } from '@/lib/format';
+import { duration, hhmm, today, whenLabel, WEEKDAYS } from '@/lib/format';
 import type { Settings } from '@/lib/types';
 import { useSession } from '@/components/session';
-import { ErrorNote, Field, fieldError, useAction } from '@/components/ui';
+import { ErrorNote, Field, fieldError, focusFirstInvalid, Loading, OwnerOnly, useAction, useLoad } from '@/components/ui';
 
 const REMINDER_CHOICES = [
   { min: 2880, label: '2 days before' },
@@ -36,9 +37,11 @@ export default function SettingsPage() {
   const action = useAction();
   const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [settings.timezone];
 
-  if (user.role !== 'owner') return <p className="muted">Only the owner can change settings.</p>;
+  if (user.role !== 'owner') {
+    return <OwnerOnly title="Settings">The owner sets the business details, booking rules, opening hours and closed dates.</OwnerOnly>;
+  }
 
-  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     setSaved(false);
     setForm({ ...form, [k]: e.target.value });
   };
@@ -53,25 +56,33 @@ export default function SettingsPage() {
       email: form.email,
       phone: form.phone || null,
       address: form.address || null,
-      currency: form.currency.toUpperCase(),
+      currency: form.currency.trim().toUpperCase(),
       slotIntervalMin: Number(form.slotIntervalMin),
       minNoticeMin: Number(form.minNoticeMin),
       maxAdvanceDays: Number(form.maxAdvanceDays),
       cancelCutoffMin: Number(form.cancelCutoffMin),
       reminderOffsetsMin: form.reminderOffsetsMin,
     };
-    if (await action.run(async () => setSettings(await api<Settings>('/admin/settings', { method: 'PATCH', body })))) setSaved(true);
+    const ok = await action.run(async () => {
+      const next = await api<Settings>('/admin/settings', { method: 'PATCH', body });
+      setSettings(next);
+      // Show what was saved, like the currency in capitals.
+      setForm((f) => ({ ...f, currency: next.currency, timezone: next.timezone }));
+    });
+    if (ok) setSaved(true);
+    else window.setTimeout(() => focusFirstInvalid(), 0);
   }
 
   return (
-    <form className="stack" style={{ gap: 20, maxWidth: 760 }} onSubmit={save}>
+    <div className="stack" style={{ gap: 20, maxWidth: 760 }}>
+    <form className="stack" style={{ gap: 20 }} onSubmit={save} noValidate>
       <header className="page-head">
         <div>
           <h1>Settings</h1>
           <p>Changes apply to new bookings. Existing ones keep their time.</p>
         </div>
       </header>
-      <ErrorNote error={action.error} />
+      <ErrorNote error={action.error} known={Object.keys(form)} />
       <section className="panel">
         <h2>Business</h2>
         <div className="grid-2">
@@ -87,18 +98,19 @@ export default function SettingsPage() {
           <Field label="Phone" hint="Shown when it's too late to change online." error={err('phone')}>
             <input value={form.phone} onChange={set('phone')} />
           </Field>
-          <Field label="Address" error={err('address')}>
-            <input value={form.address} onChange={set('address')} />
+          <Field label="Currency" hint="3-letter code, like USD, EUR or BDT." error={err('currency')}>
+            <input value={form.currency} onChange={set('currency')} autoCapitalize="characters" spellCheck={false} />
           </Field>
-          <Field label="Currency" hint="3-letter code, like USD or BDT." error={err('currency')}>
-            <input value={form.currency} onChange={set('currency')} maxLength={3} />
+          <Field label="Time zone" hint="Type to search, like New York or Dhaka. Every time on the booking page uses this zone." error={err('timezone')}>
+            <input list="zones" value={form.timezone} onChange={set('timezone')} spellCheck={false} autoComplete="off" />
           </Field>
-          <Field label="Time zone" hint="Every time on the booking page uses this zone." error={err('timezone')}>
-            <select value={form.timezone} onChange={set('timezone')}>
-              {zones.map((z) => (
-                <option key={z}>{z}</option>
-              ))}
-            </select>
+          <datalist id="zones">
+            {zones.map((z) => (
+              <option key={z} value={z} />
+            ))}
+          </datalist>
+          <Field label="Address" hint="Shown on confirmations and in calendar invites." error={err('address')} className="span-2">
+            <textarea value={form.address} onChange={set('address')} rows={2} maxLength={200} />
           </Field>
         </div>
       </section>
@@ -106,8 +118,14 @@ export default function SettingsPage() {
       <section className="panel">
         <h2>Booking rules</h2>
         <div className="grid-2">
-          <Field label="Start times every (minutes)" hint="15 gives 9:00, 9:15, 9:30." error={err('slotIntervalMin')}>
-            <input type="number" min={5} max={120} value={form.slotIntervalMin} onChange={set('slotIntervalMin')} />
+          <Field label="Start times every" hint="15 minutes gives 9:00, 9:15, 9:30." error={err('slotIntervalMin')}>
+            <select value={form.slotIntervalMin} onChange={set('slotIntervalMin')}>
+              {[5, 10, 15, 20, 30, 45, 60].map((m) => (
+                <option key={m} value={String(m)}>
+                  {m === 60 ? '1 hour' : `${m} minutes`}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field label="Least notice (minutes)" hint={`Now ${duration(Number(form.minNoticeMin) || 0)}.`} error={err('minNoticeMin')}>
             <input type="number" min={0} value={form.minNoticeMin} onChange={set('minNoticeMin')} />
@@ -158,5 +176,194 @@ export default function SettingsPage() {
         {saved && <span className="muted small" role="status">Saved.</span>}
       </div>
     </form>
+    <OpeningHours />
+    <ClosedDates zone={settings.timezone} />
+    </div>
+  );
+}
+
+type HoursRow = { open: boolean; start: string; end: string };
+
+/** The business's own hours. New team members start with these. */
+function OpeningHours() {
+  const loaded = useLoad(() => api<{ weekday: number; startMin: number; endMin: number }[]>('/admin/settings/hours'), []);
+  const [rows, setRows] = useState<Record<number, HoursRow>>();
+  const [saved, setSaved] = useState(false);
+  const action = useAction();
+  useEffect(() => {
+    if (!loaded.data) return;
+    const next: Record<number, HoursRow> = {};
+    for (let d = 1; d <= 7; d++) {
+      const h = loaded.data.find((x) => x.weekday === d);
+      next[d] = h ? { open: true, start: hhmm(h.startMin), end: hhmm(h.endMin) } : { open: false, start: '09:00', end: '17:00' };
+    }
+    setRows(next);
+  }, [loaded.data]);
+
+  const bad = (r: HoursRow) => r.open && r.end <= r.start;
+
+  async function save() {
+    if (!rows) return;
+    if (Object.values(rows).some(bad)) return;
+    const hours = Object.entries(rows).filter(([, r]) => r.open).map(([d, r]) => ({ weekday: Number(d), start: r.start, end: r.end }));
+    if (await action.run(() => api('/admin/settings/hours', { method: 'PUT', body: { hours } }))) setSaved(true);
+  }
+
+  return (
+    <section className="panel">
+      <div className="spread">
+        <h2>Opening hours</h2>
+        <span className="muted small">New team members start with these hours.</span>
+      </div>
+      {loaded.error ? <ErrorNote error={loaded.error} /> : null}
+      {!rows && !loaded.error && <Loading label="Loading opening hours" />}
+      {rows && (
+        <>
+          <ErrorNote error={action.error} known={['hours']} />
+          <div>
+            {WEEKDAYS.map((name, i) => {
+              const d = i + 1;
+              const r = rows[d]!;
+              const set = (patch: Partial<HoursRow>) => {
+                setSaved(false);
+                setRows({ ...rows, [d]: { ...r, ...patch } });
+              };
+              return (
+                <div key={d} className={`hours-row${bad(r) ? ' has-error' : ''}`}>
+                  <strong>{name}</strong>
+                  <div className="windows">
+                    {bad(r) && <span className="err">The closing time must be after the opening time.</span>}
+                    <div className="window">
+                      <label className="check">
+                        <input type="checkbox" checked={r.open} onChange={(e) => set({ open: e.target.checked })} />
+                        Open
+                      </label>
+                      {r.open ? (
+                        <>
+                          <input className="input" type="time" aria-label={`${name} opens`} value={r.start} onChange={(e) => set({ start: e.target.value })} aria-invalid={bad(r) || undefined} />
+                          <span className="muted">to</span>
+                          <input className="input" type="time" aria-label={`${name} closes`} value={r.end} onChange={(e) => set({ end: e.target.value })} aria-invalid={bad(r) || undefined} />
+                        </>
+                      ) : (
+                        <span className="muted">Closed</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <div className="row">
+            <button type="button" className="btn" disabled={action.busy} onClick={save}>
+              {action.busy ? 'Saving…' : 'Save opening hours'}
+            </button>
+            {saved && <span className="muted small" role="status">Saved.</span>}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+interface ClosedDate {
+  id: string;
+  startsOn: string;
+  endsOn: string;
+  reason: string | null;
+}
+interface Clash {
+  id: string;
+  startsAt: string;
+  customerName: string;
+  serviceName: string;
+  staffName: string;
+}
+
+/** Holidays and other days the whole business is closed. Nobody can book them online. */
+function ClosedDates({ zone }: { zone: string }) {
+  const loaded = useLoad(() => api<ClosedDate[]>('/admin/settings/closed-dates'), []);
+  const [form, setForm] = useState({ startsOn: '', endsOn: '', reason: '' });
+  const [clashes, setClashes] = useState<Clash[]>();
+  const action = useAction();
+  const todayIso = today(zone);
+  const upcoming = (loaded.data ?? []).filter((c) => c.endsOn >= todayIso);
+
+  async function add(e: React.FormEvent) {
+    e.preventDefault();
+    const ok = await action.run(async () => {
+      const res = await api<ClosedDate & { clashes: Clash[] }>('/admin/settings/closed-dates', {
+        body: { startsOn: form.startsOn, endsOn: form.endsOn || form.startsOn, reason: form.reason || null },
+      });
+      setClashes(res.clashes);
+    });
+    if (ok) {
+      setForm({ startsOn: '', endsOn: '', reason: '' });
+      await loaded.reload();
+    } else window.setTimeout(() => focusFirstInvalid(), 0);
+  }
+
+  const label = (c: ClosedDate) => {
+    const f = (iso: string) => DateTime.fromISO(iso).setLocale('en-US').toFormat('ccc, LLL d, yyyy');
+    return c.startsOn === c.endsOn ? f(c.startsOn) : `${f(c.startsOn)} to ${f(c.endsOn)}`;
+  };
+
+  return (
+    <section className="panel">
+      <h2>Closed dates</h2>
+      <p className="muted small">Holidays and other days the business is closed. Customers can&apos;t book them, and the booking page shows them as closed. Bookings already on those days stay put.</p>
+      {loaded.error ? <ErrorNote error={loaded.error} /> : null}
+      {loaded.data && upcoming.length === 0 && <p className="muted">No closed dates coming up.</p>}
+      {upcoming.length > 0 && (
+        <ul className="timeline">
+          {upcoming.map((c) => (
+            <li key={c.id}>
+              <span className="spread">
+                <span>
+                  {label(c)}
+                  {c.reason && <span className="muted">, {c.reason}</span>}
+                </span>
+                <button
+                  className="link-btn small"
+                  onClick={async () => {
+                    if (await action.run(() => api(`/admin/settings/closed-dates/${c.id}`, { method: 'DELETE' }))) await loaded.reload();
+                  }}
+                >
+                  Remove
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form className="grid-2" onSubmit={add} noValidate>
+        <Field label="First day" error={fieldError(action.error, 'startsOn')}>
+          <input type="date" value={form.startsOn} min={todayIso} onChange={(e) => setForm({ ...form, startsOn: e.target.value })} required />
+        </Field>
+        <Field label="Last day" hint="Leave empty for one day." error={fieldError(action.error, 'endsOn')}>
+          <input type="date" value={form.endsOn} min={form.startsOn || todayIso} onChange={(e) => setForm({ ...form, endsOn: e.target.value })} />
+        </Field>
+        <Field label="Reason (optional)" hint="Customers see this on the booking page, like Christmas Day." error={fieldError(action.error, 'reason')}>
+          <input value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} maxLength={80} />
+        </Field>
+        <div style={{ alignSelf: 'end' }}>
+          <button className="btn" disabled={action.busy || !form.startsOn}>
+            Add closed dates
+          </button>
+        </div>
+      </form>
+      <ErrorNote error={action.error} known={['startsOn', 'endsOn', 'reason']} />
+      {clashes && clashes.length > 0 && (
+        <div className="notice notice-warm" role="status">
+          {clashes.length === 1 ? '1 booking is' : `${clashes.length} bookings are`} already on these days. Move or cancel {clashes.length === 1 ? 'it' : 'them'} from the calendar:
+          <ul className="notice-list">
+            {clashes.map((c) => (
+              <li key={c.id}>
+                {whenLabel(c.startsAt, zone)}: {c.customerName}, {c.serviceName} with {c.staffName}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
   );
 }

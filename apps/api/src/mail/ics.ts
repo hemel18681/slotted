@@ -67,7 +67,8 @@ export function buildIcs(e: IcsEvent): string {
     e.location ? `LOCATION:${escapeText(e.location)}` : '',
     e.url ? `URL:${e.url}` : '',
     `STATUS:${e.cancelled ? 'CANCELLED' : 'CONFIRMED'}`,
-    e.cancelled ? '' : 'BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Reminder\r\nTRIGGER:-PT1H\r\nEND:VALARM',
+    // One property per line, so folding never splits inside the alarm.
+    ...(e.cancelled ? [] : ['BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Reminder', 'TRIGGER:-PT1H', 'END:VALARM']),
     'END:VEVENT',
     'END:VCALENDAR',
   ].filter(Boolean);

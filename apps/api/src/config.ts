@@ -109,7 +109,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     trustProxy: e.TRUST_PROXY ?? (isProd ? 1 : 0),
     rateLimit: { perMinute: e.RATE_LIMIT_PER_MINUTE, strictPerMinute: e.STRICT_RATE_LIMIT_PER_MINUTE },
     mail: { transport: e.MAIL_TRANSPORT, smtpUrl: e.SMTP_URL, from: e.MAIL_FROM },
-    demoInbox: e.DEMO_INBOX ?? false,
+    // On by default when developing, so the confirmation page shows the emails without a mailbox.
+    demoInbox: e.DEMO_INBOX ?? e.NODE_ENV === 'development',
     defaultTimezone: e.DEFAULT_TIMEZONE,
   };
 }

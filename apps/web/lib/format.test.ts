@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { addDays, dayRange, duration, hhmm, initials, minutesFrom, money, partOfDay, timeOf, weekStart, whenLabel } from './format.ts';
+import { addDays, dayRange, daysBetween, duration, hhmm, initials, minutesFrom, money, partOfDay, timeOf, weekStart, whenLabel } from './format.ts';
 
 test('times are shown in the business time zone', () => {
   assert.equal(timeOf('2026-03-02T14:00:00Z', 'America/New_York'), '9:00 AM');
@@ -61,4 +61,10 @@ test('longDuration spells out hours and minutes for sentences', async () => {
   assert.equal(longDuration(30), '30 minutes');
   assert.equal(longDuration(90), '1 hour 30 minutes');
   assert.equal(longDuration(1440), '24 hours');
+});
+
+test('counts whole days between dates', () => {
+  assert.equal(daysBetween('2026-12-19', '2026-12-25'), 6);
+  assert.equal(daysBetween('2026-12-25', '2027-01-01'), 7);
+  assert.equal(daysBetween('2026-03-01', '2026-03-01'), 0);
 });

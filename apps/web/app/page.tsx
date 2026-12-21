@@ -1,13 +1,13 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import { dayLabel, duration, firstName, longDuration, money, timeOf, zoneAbbr } from '@/lib/format';
 import type { Business, CustomerBooking, PublicService, Slot } from '@/lib/types';
 import { Brand } from '@/components/brand';
 import { BookingTicket } from '@/components/booking-ticket';
 import { SlotPicker } from '@/components/slot-picker';
-import { Avatar, ErrorNote, Field, fieldError, PageLoader, useAction, useLoad } from '@/components/ui';
+import { Avatar, ErrorNote, Field, fieldError, focusFirstInvalid, LoadError, PageLoader, useAction, useLoad } from '@/components/ui';
 import { useTitle } from '@/components/use-title';
 
 type Step = 'service' | 'person' | 'time' | 'details';
@@ -24,12 +24,29 @@ export default function BookPage() {
   const [slot, setSlot] = useState<Slot | null>(null);
   const [done, setDone] = useState<{ token: string; booking: CustomerBooking }>();
   const [taken, setTaken] = useState<string>();
+  // Kept here, not in the details step, so "that time was just taken" loses nothing they typed.
+  const [form, setForm] = useState<DetailsForm>({ name: '', email: '', phone: '', note: '', website: '' });
+  const [day, setDay] = useState<string>();
   useTitle(loaded.data ? (done ? "You're booked" : 'Book a visit') : undefined, loaded.data?.[0].name);
+
+  // "Book again" links arrive with ?service=...&staff=..., so the same visit is one step from booked.
+  const services0 = loaded.data?.[1];
+  useEffect(() => {
+    if (!services0) return;
+    const q = new URLSearchParams(window.location.search);
+    const s = services0.find((x) => x.id === q.get('service'));
+    if (!s) return;
+    const who = q.get('staff');
+    setService(s);
+    setStaffId(who && s.staff.some((p) => p.id === who) ? who : s.staff.length === 1 ? s.staff[0]!.id : 'any');
+    setStep('time');
+  }, [services0]);
 
   if (loaded.error) {
     return (
-      <main className="ticket">
-        <ErrorNote error={loaded.error} />
+      <main className="state-page">
+        <Brand />
+        <LoadError error={loaded.error} onRetry={loaded.reload} title="We can't load bookings right now" />
       </main>
     );
   }
@@ -59,9 +76,9 @@ export default function BookPage() {
             Cancel this visit
           </a>
         </BookingTicket>
-        <button className="link-btn" onClick={() => window.location.reload()}>
+        <a className="link-btn" href="/">
           Book something else
-        </button>
+        </a>
       </main>
     );
   }
@@ -88,7 +105,7 @@ export default function BookPage() {
         {business.address && <p className="muted small">{business.address}</p>}
       </header>
 
-      <aside className="slip" aria-label="Your booking so far">
+      <aside className={`slip${service ? '' : ' slip-empty'}`} aria-label="Your booking so far">
         <h2>Your visit</h2>
         <dl>
           <div className="slip-key">
@@ -115,7 +132,7 @@ export default function BookPage() {
             <dt>With</dt>
             <dd className={service ? '' : 'empty'}>{service ? (chosenStaff?.name ?? 'Whoever is free') : 'Not chosen yet'}</dd>
           </div>
-          <div>
+          <div className="slip-price">
             <dt>Price</dt>
             <dd className={service ? '' : 'empty'}>{service ? money(service.priceCents, business.currency) : 'Not chosen yet'}</dd>
           </div>
@@ -148,6 +165,7 @@ export default function BookPage() {
                   onClick={() => {
                     setService(s);
                     setSlot(null);
+                    setDay(undefined);
                     setStaffId(s.staff.length === 1 ? s.staff[0]!.id : 'any');
                     setStep(s.staff.length > 1 ? 'person' : 'time');
                   }}
@@ -228,6 +246,8 @@ export default function BookPage() {
                 setSlot(s);
               }}
               personName={person?.name}
+              initialDay={day}
+              onDayChange={setDay}
             />
             {person && service.staff.length > 1 && (
               <button
@@ -257,12 +277,18 @@ export default function BookPage() {
             slot={slot}
             onBack={() => setStep('time')}
             onTaken={(message) => {
-              setTaken(message);
+              setTaken(`${message} Your details are kept.`);
               setSlot(null);
               setStep('time');
             }}
-            onBooked={(token, booking) => setDone({ token, booking })}
+            onBooked={(token, booking) => {
+              // Give the confirmation its own address, so a refresh or the back button keeps it.
+              window.history.replaceState(null, '', `/manage/${encodeURIComponent(token)}`);
+              setDone({ token, booking });
+            }}
             trail={trail}
+            form={form}
+            setForm={setForm}
           />
         )}
       </section>
@@ -271,6 +297,7 @@ export default function BookPage() {
 }
 
 type TrailStep = { key: Step; label: string };
+type DetailsForm = { name: string; email: string; phone: string; note: string; website: string };
 
 /** Desktop shows the whole trail as pills; a phone shows "Step 3 of 4" instead. */
 function StepHead({ trail, current, title }: { trail: TrailStep[]; current: Step; title: string }) {
@@ -302,7 +329,11 @@ function Details({
   onBack,
   onTaken,
   onBooked,
+  form,
+  setForm,
 }: {
+  form: DetailsForm;
+  setForm: (f: DetailsForm) => void;
   business: Business;
   service: PublicService;
   staffId: string;
@@ -312,14 +343,13 @@ function Details({
   onTaken: (message: string) => void;
   onBooked: (token: string, booking: CustomerBooking) => void;
 }) {
-  const [form, setForm] = useState({ name: '', email: '', phone: '', note: '', website: '' });
   const action = useAction();
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
     setForm({ ...form, [k]: e.target.value });
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    await action.run(async () => {
+    const ok = await action.run(async () => {
       try {
         const res = await api<{ manageToken: string; booking: CustomerBooking }>('/public/bookings', {
           body: {
@@ -340,6 +370,7 @@ function Details({
         throw err;
       }
     });
+    if (!ok) window.setTimeout(() => focusFirstInvalid(), 0);
   }
 
   return (
@@ -349,7 +380,7 @@ function Details({
       </button>
       <StepHead trail={trail} current="details" title="Your details" />
       <div className="details">
-        <ErrorNote error={action.error} />
+        <ErrorNote error={action.error} known={['customer', 'note']} />
         <Field label="Your name" error={fieldError(action.error, 'customer.name')}>
           <input value={form.name} onChange={set('name')} autoComplete="name" required />
         </Field>

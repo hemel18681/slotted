@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { api } from '@/lib/api';
 import { Brand } from '@/components/brand';
-import { ErrorNote, Field, useAction } from '@/components/ui';
+import { ErrorNote, Field, PasswordInput, useAction } from '@/components/ui';
 
 function SignInForm() {
   const router = useRouter();
@@ -35,14 +35,15 @@ function SignInForm() {
         <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required />
       </Field>
       <Field label="Password">
-        <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+        <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
       </Field>
       <button className="btn" disabled={action.busy}>
         {action.busy ? 'Signing in…' : 'Sign in'}
       </button>
-      <Link href="/forgot-password" className="small">
-        Forgot your password?
-      </Link>
+      <div className="auth-foot small">
+        <Link href="/forgot-password">Forgot your password?</Link>
+        <Link href="/">Go to the booking page</Link>
+      </div>
       {process.env.NEXT_PUBLIC_DEMO_HINT === 'true' && (
         <p className="demo-hint">Demo: owner@slotted.dev with the password slotted-demo-1</p>
       )}

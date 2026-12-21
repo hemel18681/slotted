@@ -1,14 +1,16 @@
 'use client';
 
 import { useParams } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
 import { duration, timeOf, whenLabel } from '@/lib/format';
-import type { Business, CustomerBooking, Slot } from '@/lib/types';
+import type { Business, CustomerBooking, PublicService, Slot } from '@/lib/types';
+import { DateTime } from 'luxon';
 import { Brand } from '@/components/brand';
 import { BookingTicket } from '@/components/booking-ticket';
 import { SlotPicker } from '@/components/slot-picker';
-import { ErrorNote, Field, PageLoader, useAction, useLoad } from '@/components/ui';
+import { ErrorNote, Field, LoadError, PageLoader, PhoneLink, useAction, useLoad } from '@/components/ui';
+import { useTitle } from '@/components/use-title';
 
 type Mode = 'view' | 'move' | 'cancel';
 
@@ -19,31 +21,56 @@ export default function ManagePage() {
     () => Promise.all([api<CustomerBooking>(`/public/bookings/${encodeURIComponent(token)}`), api<Business>('/public/business')]),
     [token],
   );
-  const [mode, setMode] = useState<Mode>('view');
+  // Loaded on its own too, so even a bad link shows the business's name and phone.
+  const biz = useLoad(() => api<Business>('/public/business'), []);
+  const [mode, setModeState] = useState<Mode>('view');
+  const [message, setMessage] = useState<string>();
+  // A new step clears the last step's note ("Moved to ..."), so old news doesn't sit above a new form.
+  const setMode = (m: Mode) => {
+    if (m !== 'view') setMessage(undefined);
+    setModeState(m);
+  };
   // The confirmation page links here with ?do=move or ?do=cancel to open that step straight away.
   const ready = loaded.data?.[0];
+  const opened = useRef(false);
   useEffect(() => {
-    if (!ready || ready.status !== 'confirmed' || !ready.canChange) return;
+    // Only once, on arrival: after a move the booking reloads, and that must not reopen the step.
+    if (!ready || opened.current) return;
+    opened.current = true;
     const want = new URLSearchParams(window.location.search).get('do');
-    if (want === 'move' || want === 'cancel') setMode(want);
+    if (want) window.history.replaceState(null, '', window.location.pathname);
+    if (ready.status !== 'confirmed' || !ready.canChange) return;
+    if (want === 'move' || want === 'cancel') setModeState(want);
   }, [ready]);
   const [slot, setSlot] = useState<Slot | null>(null);
+  const [moveStaff, setMoveStaff] = useState<string>();
   const [reason, setReason] = useState('');
-  const [message, setMessage] = useState<string>();
   const action = useAction();
+  const services = useLoad(() => (mode === 'move' ? api<PublicService[]>('/public/services') : Promise.resolve(undefined)), [mode]);
+  useTitle(loaded.data ? 'Your booking' : loaded.error ? "Booking not found" : undefined, biz.data?.name);
 
   if (loaded.error) {
     const notFound = loaded.error instanceof ApiError && loaded.error.status === 404;
     return (
-      <main className="ticket">
-        <Brand />
+      <main className={notFound ? 'ticket' : 'state-page'}>
+        <Brand name={biz.data?.name ?? ''} />
         {notFound ? (
           <div className="stack">
             <h1>We couldn&apos;t find that booking</h1>
             <p className="muted">The link may be incomplete. Open it again from your confirmation email.</p>
+            {biz.data?.phone && (
+              <p className="muted">
+                Need help? Call <PhoneLink phone={biz.data.phone} />.
+              </p>
+            )}
+            <div>
+              <a className="btn" href="/">
+                Book a visit
+              </a>
+            </div>
           </div>
         ) : (
-          <ErrorNote error={loaded.error} />
+          <LoadError error={loaded.error} onRetry={loaded.reload} title="We can't load your booking right now" phone={biz.data?.phone} />
         )}
       </main>
     );
@@ -54,18 +81,27 @@ export default function ManagePage() {
   const [booking, business] = loaded.data;
   const zone = booking.business.timezone;
 
+  // Who the move is with: the same person by default, or another person or "anyone" for the same service.
+  const movingWith = moveStaff ?? booking.staff.id;
+  const people = services.data?.find((s) => s.id === booking.service.id)?.staff ?? [];
+  const movingName = movingWith === 'any' ? undefined : (people.find((p) => p.id === movingWith)?.name ?? booking.staff.name);
+
   async function move() {
     if (!slot) return;
+    const staffId = movingWith === 'any' ? (slot.staffIds.includes(booking.staff.id) ? booking.staff.id : 'any') : movingWith;
+    let next: CustomerBooking | undefined;
     const ok = await action.run(async () => {
-      const next = await api<CustomerBooking>(`/public/bookings/${encodeURIComponent(token)}/reschedule`, {
-        body: { start: slot.start, staffId: booking.staff.id },
+      next = await api<CustomerBooking>(`/public/bookings/${encodeURIComponent(token)}/reschedule`, {
+        body: { start: slot.start, staffId },
       });
       loaded.setData([next, business]);
     });
-    if (ok) {
-      setMessage(`Moved to ${whenLabel(slot.start, zone)}. We emailed you the new time.`);
+    if (ok && next) {
+      const changed = next.staff.id !== booking.staff.id ? ` with ${next.staff.name}` : '';
+      setMessage(`Moved to ${whenLabel(slot.start, zone)}${changed}. We emailed you the new time.`);
       setSlot(null);
-      setMode('view');
+      setMoveStaff(undefined);
+      setModeState('view');
     }
   }
 
@@ -78,7 +114,7 @@ export default function ManagePage() {
     });
     if (ok) {
       setMessage('Your booking is cancelled. We emailed you a note of it.');
-      setMode('view');
+      setModeState('view');
     }
   }
 
@@ -115,32 +151,62 @@ export default function ManagePage() {
       {booking.status === 'confirmed' && !booking.canChange && (
         <div className="notice notice-warm">
           It&apos;s too close to the visit to change it online{cutoff ? ` (the limit is ${cutoff} before)` : ''}.
-          {booking.business.phone ? ` Call ${booking.business.phone} and we'll sort it out.` : ' Contact the business directly.'}
+          {booking.business.phone ? (
+            <>
+              {' '}
+              Call <PhoneLink phone={booking.business.phone} /> and we&apos;ll sort it out.
+            </>
+          ) : (
+            ' Contact the business directly.'
+          )}
         </div>
       )}
-      {booking.status === 'cancelled' && (
-        <a className="btn" href="/">
-          Book a new time
-        </a>
+      {booking.status !== 'confirmed' && (
+        <div className="row">
+          <a className="btn" href={`/?service=${encodeURIComponent(booking.service.id)}&staff=${encodeURIComponent(booking.staff.id)}`}>
+            {booking.status === 'cancelled' ? 'Book a new time' : `Book ${booking.service.name} again`}
+          </a>
+        </div>
       )}
 
       {mode === 'move' && (
         <section className="stack" style={{ gap: 16 }}>
           <div className="spread">
-            <h2>Pick a new time with {booking.staff.name}</h2>
+            <h2>{movingName ? `Pick a new time with ${movingName}` : 'Pick a new time with anyone free'}</h2>
             <button className="link-btn" onClick={() => setMode('view')}>
               Keep the current time
             </button>
           </div>
+          {people.length > 1 && (
+            <Field label="With">
+              <select
+                value={movingWith}
+                onChange={(e) => {
+                  setMoveStaff(e.target.value);
+                  setSlot(null);
+                }}
+              >
+                {people.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {p.id === booking.staff.id ? ' (as now)' : ''}
+                  </option>
+                ))}
+                <option value="any">Anyone free</option>
+              </select>
+            </Field>
+          )}
           <ErrorNote error={action.error} />
           <SlotPicker
             serviceId={booking.service.id}
-            staffId={booking.staff.id}
-            personName={booking.staff.name}
+            staffId={movingWith}
+            personName={movingName}
             zone={zone}
             maxAdvanceDays={business.maxAdvanceDays}
             value={slot}
             onChange={setSlot}
+            moving={token}
+            initialDay={DateTime.fromISO(booking.startsAt, { zone }).toISODate() ?? undefined}
           />
           <div>
             <button className="btn" disabled={!slot || action.busy} onClick={move}>
