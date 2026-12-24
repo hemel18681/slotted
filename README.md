@@ -37,7 +37,7 @@ To rebrand it, change the name in `package.json`, `apps/web/app/layout.tsx` and 
 
 ## Screenshots
 
-Screenshots and a live demo link are coming soon. To see it now, follow the [quick start](#quick-start): it runs locally in a few minutes with no accounts.
+**Live demo: [slotted-booking-demo.vercel.app](https://slotted-booking-demo.vercel.app)**. Book a visit as a customer, then [sign in](https://slotted-booking-demo.vercel.app/sign-in) to the dashboard as `owner@slotted.dev` with the password `slotted-demo-1`. The demo data resets every night, and emails show up in the app instead of being sent. To run it yourself, follow the [quick start](#quick-start): it runs locally in a few minutes with no accounts.
 
 <!-- Add images to docs/screenshots/ and list them here, for example:
 ![Dashboard](docs/screenshots/dashboard.png) -->
