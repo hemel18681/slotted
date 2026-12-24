@@ -2,6 +2,7 @@
  * Demo data for screenshots and the live demo: a small studio with three people,
  * five services, opening hours and a few weeks of bookings around today.
  * Safe to run twice: it stops if the business is already set up.
+ * With --reset (and ALLOW_DEMO_RESET=true) it first wipes every table, for the hosted demo's nightly reset.
  *
  *   npm run seed                      # PGlite in apps/api/.data (development)
  *   node dist/src/scripts/seed.js     # inside the API container
@@ -61,6 +62,12 @@ const plan: Record<string, [string, string][]> = {
   amara: [['09:30', 'curl'], ['11:30', 'cut'], ['14:00', 'curl']],
 };
 
+/** Every table the app writes to; schema_migrations stays. */
+const RESET_TABLES = [
+  'business', 'staff', 'sessions', 'password_tokens', 'services', 'staff_services', 'working_hours', 'time_off',
+  'customers', 'bookings', 'booking_events', 'notifications', 'outbox_emails', 'business_hours', 'closed_dates',
+];
+
 const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
 
 async function main() {
@@ -68,6 +75,15 @@ async function main() {
   const config = loadConfig();
   const db = createDb(config.databaseUrl, config.pgliteDir);
   await migrate(db);
+  if (process.argv.includes('--reset')) {
+    // Hosted demo only: wipe everything and seed again. Guarded so it can't empty a real database by mistake.
+    if (process.env.ALLOW_DEMO_RESET !== 'true') {
+      await db.close();
+      throw new Error('--reset deletes every booking, customer and staff member. Set ALLOW_DEMO_RESET=true to confirm.');
+    }
+    await db.query(`truncate ${RESET_TABLES.join(', ')} restart identity cascade`);
+    console.log('Demo data wiped.');
+  }
   const [exists] = await db.query('select 1 from business where id = 1');
   if (exists) {
     console.log('The business is already set up. Nothing to do.');

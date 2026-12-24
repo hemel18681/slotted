@@ -1,12 +1,12 @@
 # Free hosts put idle apps to sleep, so the in-process reminder timer can't be trusted there.
-# This wakes the API every 10 minutes and asks it to send whatever is due.
+# This wakes the API every 30 minutes and asks it to send whatever is due.
 # Set two repository secrets: API_URL (https://your-api.onrender.com) and JOB_SECRET (same value as the API's),
 # then the repository variable REMINDERS_ENABLED=true. Until then the schedule is skipped and uses no Actions minutes.
 name: Send due reminders
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions: {}
