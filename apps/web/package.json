@@ -10,16 +10,17 @@
     "test": "node --test lib/*.test.ts"
   },
   "dependencies": {
+    "@vercel/analytics": "^2.0.1",
+    "luxon": "^3.7.2",
     "next": "16.5.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "luxon": "^3.7.2"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@types/luxon": "^3.7.1",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "typescript": "~5.9.3",
-    "@types/luxon": "^3.7.1"
+    "typescript": "~5.9.3"
   }
 }
