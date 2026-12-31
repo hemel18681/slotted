@@ -1,4 +1,5 @@
 import type { NextConfig } from 'next';
+import { PRIVATE_PATHS } from './lib/seo';
 
 // The browser only ever talks to this app. Requests to /api/* are passed to the API,
 // so the session cookie is first-party and no CORS setup is needed.
@@ -27,6 +28,9 @@ const nextConfig: NextConfig = {
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         ],
       },
+      // Sign-in, password, dashboard and personal booking links stay out of search. Client pages
+      // can't set metadata, so the header does it.
+      ...PRIVATE_PATHS.map((source) => ({ source, headers: [{ key: 'X-Robots-Tag', value: 'noindex, follow' }] })),
     ];
   },
 };

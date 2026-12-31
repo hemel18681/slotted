@@ -1,0 +1,14 @@
+# Slotted
+
+> Online booking for salons, clinics, tutors and studios: real-time availability, email reminders and a team calendar, with no double bookings. A portfolio project by Asif Uddin Ahmed Hemel, a full-stack engineer working with Node.js, NestJS, Docker and AWS.
+
+The live demo is the booking page of a made-up business. Customers pick a service, a person or "anyone free", and a time, then get a confirmation and reminders by email. The demo data resets every night, and emails show up in the app instead of being sent.
+
+## Pages
+
+- [Booking page (live demo)](https://slotted-booking-demo.vercel.app/): book a visit as a customer
+
+## Source and author
+
+- [Source code on GitHub](https://github.com/hemel18681/slotted) (MIT licence)
+- [Asif Uddin Ahmed Hemel, portfolio](https://hemel18681.netlify.app)
